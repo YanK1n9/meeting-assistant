@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { Database } from './database.types'
+import { getMeetings as getMeetingsFromStorage } from './storage'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co'
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key'
@@ -22,7 +23,17 @@ export async function getMeetings(userId?: string) {
   return data
 }
 
+// Mirrors useMeetings: without real Supabase credentials the app keeps meetings in localStorage.
+const supabaseConfigured =
+  !!process.env.NEXT_PUBLIC_SUPABASE_URL &&
+  process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://placeholder.supabase.co' &&
+  !!process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY &&
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY !== 'placeholder-key'
+
 export async function getMeetingById(id: string): Promise<Database['public']['Tables']['meetings']['Row'] | null> {
+  if (!supabaseConfigured) {
+    return getMeetingsFromStorage().find((m) => m.id === id) ?? null
+  }
   const { data, error } = await supabase
     .from('meetings')
     .select('*')

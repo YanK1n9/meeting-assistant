@@ -7,6 +7,7 @@ import { getMeetingById } from '@/lib/supabase'
 import { ArrowLeft, Mic, FileText, Sparkles, Loader2, Upload, Headphones } from 'lucide-react'
 import Link from 'next/link'
 import MeetingMinutes from '@/components/MeetingMinutes'
+import { transcribeAudio, requestMinutes } from '@/lib/ai/client'
 
 export default function MeetingNotesPage() {
   const params = useParams()
@@ -22,6 +23,8 @@ export default function MeetingNotesPage() {
   const [audioFile, setAudioFile] = useState<File | null>(null)
   const [isRecording, setIsRecording] = useState(false)
   const [recordingTime, setRecordingTime] = useState(0)
+  const [aiError, setAiError] = useState<string | null>(null)
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const recordingIntervalRef = useRef<NodeJS.Timeout | null>(null)
@@ -78,8 +81,9 @@ export default function MeetingNotesPage() {
       }
 
       mediaRecorder.onstop = () => {
-        const blob = new Blob(chunks, { type: 'audio/wav' })
-        const file = new File([blob], `recording_${Date.now()}.wav`, { type: 'audio/wav' })
+        const type = mediaRecorder.mimeType || 'audio/webm'
+        const blob = new Blob(chunks, { type })
+        const file = new File([blob], `recording_${Date.now()}.webm`, { type })
         setAudioFile(file)
         handleTranscription(file)
       }
@@ -120,53 +124,18 @@ export default function MeetingNotesPage() {
   const handleTranscription = async (file: File) => {
     setIsTranscribing(true)
     setTranscribedText('')
-
-    await new Promise((resolve) => setTimeout(resolve, 2000))
-
-    const mockTranscriptions: Record<string, string> = {
-      project_review: `好的,我们开始今天的项目进度会议。
-
-首先,前端团队汇报一下目前的进展。我们完成了用户登录模块的开发,正在进行会议列表页面的优化。预计本周五可以完成首页的响应式适配。
-
-后端这边,API接口已经对接完成,Supabase的集成也测试通过了。不过我们在OAuth回调处理上遇到了一些问题,需要再调试一下。
-
-关于资源分配,我们目前需要增加一名UI设计师,首页的视觉设计还需要完善。另外,测试环境的服务器配置也需要升级。
-
-下一步,前端继续推进详情页开发,后端解决OAuth问题,下周一我们再同步一次。`,
-      client_visit: `感谢各位参加今天的客户需求沟通会。
-
-客户主要提出了三个核心需求:第一,希望增加会议录音自动转文字的功能;第二,需要AI辅助生成会议纪要;第三,要求支持多语言实时翻译。
-
-关于技术实现,我们建议采用Whisper API做语音识别,GPT-4o做纪要生成。多语言翻译可以考虑集成Google Translate API。
-
-商务方面,客户预算在50万左右,交付周期3个月。我们需要在下周三前提供详细的技术方案和报价。
-
-行动项:产品经理整理需求文档,技术负责人评估方案可行性,商务准备报价单。`,
-      weekly_standup: `本周例会开始。
-
-上周完成情况:会议管理功能已上线,用户反馈整体不错。修复了3个bug,优化了页面加载速度。
-
-本周计划:开发会议详情页的"准备面板"功能,包括会前简报、议程管理和材料管理三个模块。
-
-风险和问题:AI功能需要调用外部API,成本较高,需要评估用量。另外,拖拽排序在移动端体验不佳,需要优化。
-
-其他事项:下周团建活动安排在周六,请大家确认参加人数。`,
-      other: `会议开始。
-
-今天我们主要讨论新功能的开发计划。大家有什么想法可以提出来。
-
-我提议增加一个智能助手功能,可以自动分析会议内容,提取关键信息。这个需求很强烈,很多用户都在反馈。
-
-技术实现上,我们可以先对接OpenAI的API,做MVP版本。后续再考虑自研模型。
-
-时间规划:两周完成原型,一个月上线测试版。
-
-谁负责这个需求?小王你来牵头吧,需要资源随时找我协调。`,
+    setAiError(null)
+    setProgress(null)
+    try {
+      const text = await transcribeAudio(file, (done, total) => setProgress({ done, total }))
+      if (!text) throw new Error('没有识别到语音内容')
+      setTranscribedText(text)
+    } catch (err: any) {
+      setAiError(err?.message || '语音识别失败')
+    } finally {
+      setIsTranscribing(false)
+      setProgress(null)
     }
-
-    const text = mockTranscriptions[meeting?.meeting_type || 'other'] || mockTranscriptions['other']
-    setTranscribedText(text)
-    setIsTranscribing(false)
   }
 
   const handleTextSubmit = () => {
@@ -175,61 +144,26 @@ export default function MeetingNotesPage() {
   }
 
   const generateMinutes = async () => {
-    if (!transcribedText) return
+    if (!transcribedText || !meeting) return
     setIsGenerating(true)
-
-    await new Promise((resolve) => setTimeout(resolve, 3000))
-
-    const mockMinutes = {
-      summary: `本次会议围绕${meeting?.title || '项目'}展开讨论,主要涉及进度同步、需求确认和资源配置等议题。`,
-      discussions: [
+    setAiError(null)
+    try {
+      const minutes = await requestMinutes(
         {
-          topic: '进度汇报',
-          content: '前端完成登录模块开发,正在进行会议列表页面优化。后端API接口对接完成,Supabase集成测试通过。',
-          participants: ['前端负责人', '后端负责人'],
+          title: meeting.title,
+          meetingType: meeting.meeting_type,
+          scheduledAt: meeting.scheduled_at,
+          attendees: meeting.attendees,
         },
-        {
-          topic: '需求确认',
-          content: '确认增加会议录音转文字、AI纪要生成、多语言翻译三项核心需求。建议采用Whisper API和GPT-4o实现。',
-          participants: ['产品经理', '技术负责人'],
-        },
-        {
-          topic: '资源配置',
-          content: '需要增加UI设计师一名,测试环境服务器需要升级。预算约50万,交付周期3个月。',
-          participants: ['项目经理', '商务'],
-        },
-      ],
-      decisions: [
-        '采用Whisper API + GPT-4o方案实现AI功能',
-        '下周三前提交技术方案和报价',
-        '两周完成智能助手MVP原型开发',
-        '增加一名UI设计师支持首页设计',
-      ],
-      actionItems: [
-        { task: '整理客户需求文档', assignee: '产品经理', deadline: '2026-05-18', priority: 'high' as const },
-        { task: '评估技术方案可行性', assignee: '技术负责人', deadline: '2026-05-19', priority: 'high' as const },
-        { task: '准备项目报价单', assignee: '商务', deadline: '2026-05-19', priority: 'medium' as const },
-        { task: '招聘UI设计师', assignee: 'HR', deadline: '2026-05-25', priority: 'medium' as const },
-        { task: '升级测试环境服务器', assignee: '运维', deadline: '2026-05-20', priority: 'low' as const },
-      ],
-      controversies: [
-        {
-          issue: 'AI功能成本较高,是否值得投入',
-          views: ['技术负责人认为应该自研模型降低成本', '产品经理建议先用API快速验证市场'],
-          status: '待决策',
-        },
-        {
-          issue: '拖拽排序在移动端体验不佳',
-          views: ['设计师建议改为按钮排序', '前端认为可以优化拖拽手势'],
-          status: '讨论中',
-        },
-      ],
-      generatedAt: new Date().toISOString(),
+        transcribedText,
+      )
+      setGeneratedMinutes(minutes)
+      localStorage.setItem(`minutes_${meeting.id}`, JSON.stringify(minutes))
+    } catch (err: any) {
+      setAiError(err?.message || '纪要生成失败')
+    } finally {
+      setIsGenerating(false)
     }
-
-    setGeneratedMinutes(mockMinutes)
-    localStorage.setItem(`minutes_${meeting?.id}`, JSON.stringify(mockMinutes))
-    setIsGenerating(false)
   }
 
   const formatTime = (seconds: number) => {
@@ -339,7 +273,7 @@ export default function MeetingNotesPage() {
                   <div className="border-2 border-dashed border-slate-300 rounded-xl p-8 text-center hover:border-primary transition-colors">
                     <Upload className="w-12 h-12 text-slate-400 mx-auto mb-4" />
                     <p className="text-slate-600 font-medium mb-2">拖拽录音文件到此处,或点击上传</p>
-                    <p className="text-sm text-slate-400 mb-4">支持 MP3、WAV、M4A 格式</p>
+                    <p className="text-sm text-slate-400 mb-4">支持浏览器可解码的音频（MP3、WAV、M4A、WebM 等），长录音会自动分段识别</p>
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -397,11 +331,17 @@ export default function MeetingNotesPage() {
               )}
             </div>
 
+            {aiError && (
+              <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-4 text-sm">{aiError}</div>
+            )}
+
             {isTranscribing && (
               <div className="bg-white rounded-xl border border-slate-200 p-6">
                 <div className="flex items-center gap-3 mb-4">
                   <Loader2 className="w-5 h-5 text-primary animate-spin" />
-                  <h3 className="font-semibold text-slate-900">正在转录语音...</h3>
+                  <h3 className="font-semibold text-slate-900">
+                    正在转录语音{progress && progress.total > 0 ? `（${progress.done}/${progress.total} 段）` : '...'}
+                  </h3>
                 </div>
                 <div className="space-y-2">
                   <div className="h-3 bg-slate-100 rounded animate-pulse" style={{ width: '80%' }} />

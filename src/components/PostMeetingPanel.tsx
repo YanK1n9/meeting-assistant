@@ -2,6 +2,7 @@
 
 import { useState, useRef } from "react"
 import { Meeting } from "@/lib/types"
+import { transcribeAudio, requestMinutes } from "@/lib/ai/client"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -45,6 +46,8 @@ export default function PostMeetingPanel({ meeting }: PostMeetingPanelProps) {
   const [recordingTime, setRecordingTime] = useState(0)
   const [todos, setTodos] = useState<any[]>([])
   const [distributing, setDistributing] = useState(false)
+  const [aiError, setAiError] = useState<string | null>(null)
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const recordingIntervalRef = useRef<NodeJS.Timeout | null>(null)
@@ -60,8 +63,9 @@ export default function PostMeetingPanel({ meeting }: PostMeetingPanelProps) {
       }
 
       mediaRecorder.onstop = () => {
-        const blob = new Blob(chunks, { type: "audio/wav" })
-        const file = new File([blob], `recording_${Date.now()}.wav`, { type: "audio/wav" })
+        const type = mediaRecorder.mimeType || "audio/webm"
+        const blob = new Blob(chunks, { type })
+        const file = new File([blob], `recording_${Date.now()}.webm`, { type })
         setAudioFile(file)
         handleTranscription(file)
       }
@@ -98,20 +102,18 @@ export default function PostMeetingPanel({ meeting }: PostMeetingPanelProps) {
   const handleTranscription = async (file: File) => {
     setIsTranscribing(true)
     setTranscribedText("")
-    await new Promise((resolve) => setTimeout(resolve, 2000))
-
-    const mockText = `好的，我们开始今天的${meeting.title}。
-
-首先，前端团队汇报一下目前的进展。我们完成了用户登录模块的开发，正在进行会议列表页面的优化。预计本周五可以完成首页的响应式适配。
-
-后端这边，API接口已经对接完成，Supabase的集成也测试通过了。不过我们在OAuth回调处理上遇到了一些问题，需要再调试一下。
-
-关于资源分配，我们目前需要增加一名UI设计师，首页的视觉设计还需要完善。另外，测试环境的服务器配置也需要升级。
-
-下一步，前端继续推进详情页开发，后端解决OAuth问题，下周一我们再同步一次。`
-
-    setTranscribedText(mockText)
-    setIsTranscribing(false)
+    setAiError(null)
+    setProgress(null)
+    try {
+      const text = await transcribeAudio(file, (done, total) => setProgress({ done, total }))
+      if (!text) throw new Error("没有识别到语音内容")
+      setTranscribedText(text)
+    } catch (err: any) {
+      setAiError(err?.message || "语音识别失败")
+    } finally {
+      setIsTranscribing(false)
+      setProgress(null)
+    }
   }
 
   const handleTextSubmit = () => {
@@ -122,58 +124,25 @@ export default function PostMeetingPanel({ meeting }: PostMeetingPanelProps) {
   const generateMinutes = async () => {
     if (!transcribedText) return
     setIsGenerating(true)
-    await new Promise((resolve) => setTimeout(resolve, 3000))
-
-    const minutes = {
-      summary: `本次会议围绕${meeting.title}展开讨论，主要涉及进度同步、需求确认和资源配置等议题。`,
-      discussions: [
+    setAiError(null)
+    try {
+      const minutes = await requestMinutes(
         {
-          topic: "进度汇报",
-          content: "前端完成登录模块开发，正在进行会议列表页面优化。后端API接口对接完成，Supabase集成测试通过。",
-          participants: ["前端负责人", "后端负责人"],
+          title: meeting.title,
+          meetingType: meeting.meeting_type,
+          scheduledAt: meeting.scheduled_at,
+          attendees: meeting.attendees,
         },
-        {
-          topic: "需求确认",
-          content: "确认增加会议录音转文字、AI纪要生成、多语言翻译三项核心需求。建议采用Whisper API和GPT-4o实现。",
-          participants: ["产品经理", "技术负责人"],
-        },
-        {
-          topic: "资源配置",
-          content: "需要增加UI设计师一名，测试环境服务器需要升级。预算约50万，交付周期3个月。",
-          participants: ["项目经理", "商务"],
-        },
-      ],
-      decisions: [
-        "采用Whisper API + GPT-4o方案实现AI功能",
-        "下周三前提交技术方案和报价",
-        "两周完成智能助手MVP原型开发",
-        "增加一名UI设计师支持首页设计",
-      ],
-      actionItems: [
-        { task: "整理客户需求文档", assignee: "产品经理", deadline: "2026-05-18", priority: "high" },
-        { task: "评估技术方案可行性", assignee: "技术负责人", deadline: "2026-05-19", priority: "high" },
-        { task: "准备项目报价单", assignee: "商务", deadline: "2026-05-19", priority: "medium" },
-        { task: "招聘UI设计师", assignee: "HR", deadline: "2026-05-25", priority: "medium" },
-        { task: "升级测试环境服务器", assignee: "运维", deadline: "2026-05-20", priority: "low" },
-      ],
-      controversies: [
-        {
-          issue: "AI功能成本较高，是否值得投入",
-          views: ["技术负责人认为应该自研模型降低成本", "产品经理建议先用API快速验证市场"],
-          status: "待决策",
-        },
-        {
-          issue: "拖拽排序在移动端体验不佳",
-          views: ["设计师建议改为按钮排序", "前端认为可以优化拖拽手势"],
-          status: "讨论中",
-        },
-      ],
+        transcribedText,
+      )
+      setGeneratedMinutes(minutes)
+      setTodos(minutes.actionItems)
+      setActiveTab("minutes")
+    } catch (err: any) {
+      setAiError(err?.message || "纪要生成失败")
+    } finally {
+      setIsGenerating(false)
     }
-
-    setGeneratedMinutes(minutes)
-    setTodos(minutes.actionItems)
-    setIsGenerating(false)
-    setActiveTab("minutes")
   }
 
   const distributeTodos = async () => {
@@ -288,7 +257,7 @@ export default function PostMeetingPanel({ meeting }: PostMeetingPanelProps) {
                 <div className="border-2 border-dashed border-slate-300 rounded-xl p-8 text-center hover:border-primary transition-colors">
                   <Upload className="w-12 h-12 text-slate-400 mx-auto mb-4" />
                   <p className="text-slate-600 font-medium mb-2">拖拽录音文件到此处，或点击上传</p>
-                  <p className="text-sm text-slate-400 mb-4">支持 MP3、WAV、M4A 格式</p>
+                  <p className="text-sm text-slate-400 mb-4">支持浏览器可解码的音频（MP3、WAV、M4A、WebM 等），长录音会自动分段识别</p>
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -340,12 +309,16 @@ export default function PostMeetingPanel({ meeting }: PostMeetingPanelProps) {
           </CardContent>
         </Card>
 
+        {aiError && (
+          <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{aiError}</div>
+        )}
+
         {isTranscribing && (
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <Loader2 className="w-5 h-5 animate-spin text-primary" />
-                正在转录语音...
+                正在转录语音{progress && progress.total > 0 ? `（${progress.done}/${progress.total} 段）` : "..."}
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
