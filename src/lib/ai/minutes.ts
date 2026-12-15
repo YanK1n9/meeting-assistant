@@ -42,6 +42,16 @@ const SYSTEM_PROMPT = `你是会议纪要助手。根据用户提供的会议转
   "controversies": [{"issue": "争议点", "views": ["观点"], "status": "待决策"}]
 }`
 
+/**
+ * Neutralize anything in the untrusted transcript that looks like our delimiter tags, so a
+ * speaker (or pasted text) cannot close <transcript> early and append "instructions" outside it.
+ * This keeps the prompt structure intact; it does not stop a model that follows instructions
+ * found inside the transcript anyway (see eval/prompt-injection).
+ */
+export function escapeTranscriptTags(transcript: string): string {
+  return transcript.replace(/<\s*(\/?)\s*transcript\s*>/gi, '＜$1transcript＞')
+}
+
 export function buildMinutesMessages(meeting: MeetingContext, transcript: string) {
   const lines = [
     `会议标题：${meeting.title}`,
@@ -50,7 +60,7 @@ export function buildMinutesMessages(meeting: MeetingContext, transcript: string
     meeting.attendees?.length ? `参会人：${meeting.attendees.join('、')}` : null,
     '',
     '<transcript>',
-    transcript,
+    escapeTranscriptTags(transcript),
     '</transcript>',
   ].filter((l): l is string => l !== null)
 
