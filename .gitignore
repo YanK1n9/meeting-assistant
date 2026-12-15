@@ -34,3 +34,6 @@ Thumbs.db
 
 # Git
 .git
+
+# Deploy env values (keep out of git)
+env.yaml

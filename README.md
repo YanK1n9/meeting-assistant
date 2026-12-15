@@ -1,66 +1,60 @@
-# 视频会议助手
+# Meeting Assistant · 视频会议助手
 
-一个基于 Next.js 14 的智能视频会议管理工具，支持会议管理、AI 纪要生成、待办事项分发等功能。
+A Next.js web app for managing meetings end to end: scheduling, pre-meeting briefs, recording, minutes, and action items, backed by Supabase.
 
-## 功能特性
+一个基于 Next.js + Supabase 的会议管理应用，覆盖会前准备、会中记录、会后纪要与待办分发。
 
-- **会议管理**：创建、编辑、删除会议，支持多种会议类型
-- **会前准备**：AI 生成会前简报、议程辅助生成、材料管理
-- **会后处理**：录音转录、AI 纪要生成、待办事项提取与分发
-- **知识库**：所有纪要全文检索，支持自然语言搜索
-- **个人设置**：会议统计、隐私设置、外部工具集成配置
+## Status
 
-## 技术栈
+| Feature | Status |
+|---|---|
+| Meeting CRUD, meeting types, filters | Implemented (Supabase PostgreSQL) |
+| Login page (Google OAuth) | **UI only** — OAuth call not wired yet |
+| Row-level security policies | Implemented (`supabase/migrations`) |
+| Browser audio recording | Implemented (MediaRecorder) |
+| Agenda, materials, action-item panels | Implemented (UI + storage) |
+| Keyword search with type / attendee / tag / date filters | Implemented (client-side) |
+| Transcription, AI minutes, AI pre-meeting brief | **UI prototype** — currently returns sample text; LLM / speech-to-text integration is planned |
+| Deployment | Vercel, or Alibaba Cloud Function Compute (`s.yaml` reads `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` from the shell environment; see `DEPLOY_ALIYUN.md`) |
 
-- **前端框架**：Next.js 14 (App Router) + React 18
-- **样式**：Tailwind CSS + shadcn/ui
-- **认证**：Supabase Auth + Google OAuth
-- **数据库**：Supabase PostgreSQL
-- **类型系统**：TypeScript
+## Stack
 
-## 快速开始
+Next.js (App Router) · React · TypeScript · Tailwind CSS · shadcn/ui · Supabase (PostgreSQL, RLS)
 
-### 安装依赖
+## Getting started
 
 ```bash
 npm install
+cp .env.local.example .env.local   # fill in NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY
+npm run dev                        # http://localhost:3000
 ```
 
-### 配置环境变量
+Without Supabase credentials the app stores meetings in the browser (localStorage).
 
-复制 `.env.local.example` 为 `.env.local`，并填入你的 Supabase 配置：
+### Database
 
-```bash
-NEXT_PUBLIC_SUPABASE_URL=your-supabase-url
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-supabase-anon-key
+Run in your Supabase project, in order:
+
+1. `supabase/migrations/20240101000001_initial_schema.sql`
+2. `supabase/migrations/20240101000002_rls_policies.sql`
+3. optional: `supabase/seed.sql`
+
+## Project structure
+
+```
+src/app/          pages: meetings, meeting detail, notes, search, settings, login
+src/components/   pre-meeting, post-meeting, agenda, action items, minutes, settings panels
+src/hooks/        useMeetings (Supabase or local fallback)
+src/lib/          Supabase client, types, search, storage helpers
+supabase/         schema, RLS policies, seed data
 ```
 
-### 运行开发服务器
+## Roadmap
 
-```bash
-npm run dev
-```
+- Wire up Supabase Auth with Google OAuth
+- Server-side API route for speech-to-text and LLM minutes / action-item extraction
+- Retrieval over past minutes for the knowledge-base search
 
-访问 [http://localhost:3000](http://localhost:3000) 查看应用。
-
-## 部署
-
-本项目推荐使用 [Vercel](https://vercel.com) 进行部署。
-
-1. Fork 或克隆此仓库到 GitHub
-2. 在 Vercel 中导入项目
-3. 配置环境变量（`NEXT_PUBLIC_SUPABASE_URL` 和 `NEXT_PUBLIC_SUPABASE_ANON_KEY`）
-4. 点击部署
-
-详细部署指南请参考项目文档。
-
-## 数据库设置
-
-在 Supabase 中运行以下迁移文件：
-
-- `supabase/migrations/20240101000001_initial_schema.sql`
-- `supabase/migrations/20240101000002_rls_policies.sql`
-
-## 许可证
+## License
 
 MIT

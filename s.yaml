@@ -6,8 +6,8 @@ vars:
   service:
     name: meeting-assistant
     description: 视频会议助手 - Next.js 应用
-  supabase_url: https://hfxxnshgrozdhrlmebbd.supabase.co
-  supabase_key: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImhmeHhuc2hncm96ZGhybG1lYmJkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkwMDM1MjUsImV4cCI6MjA5NDU3OTUyNX0.X5GX5CJwHz6kt3EGnGOZGk8FadUnjEyV9ifz2PVWqgA
+  supabase_url: ${env('NEXT_PUBLIC_SUPABASE_URL')}
+  supabase_key: ${env('NEXT_PUBLIC_SUPABASE_ANON_KEY')}
 
 resources:
   meeting-assistant:
