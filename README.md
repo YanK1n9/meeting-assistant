@@ -32,14 +32,15 @@ recording / audio file
   → decode + resample to 16 kHz mono (Web Audio)
   → split into 120 s WAV chunks ──POST──▶ /api/transcribe → qwen3-asr-flash
   ◀──────────── text per chunk ──────────
-transcript ─────────────────────POST──▶ /api/minutes → DeepSeek (JSON mode)
-  ◀──── validated minutes ───────────────    → parseMinutes(): normalize / reject
+transcript ─────────────────────POST──▶ /api/minutes → guard: drop sentences addressed to the AI
+                                                     → DeepSeek (JSON mode) → parseMinutes()
+  ◀──── minutes + guard report ──────────    → guard: flag outside contacts, unknown assignees
 ```
 
 - **Chunking.** 120 s of 16 kHz 16-bit mono WAV is about 3.8 MB, below Vercel's 4.5 MB request limit and the ASR model's 5 min / 10 MB limit, so meetings of any length are transcribed chunk by chunk with progress shown.
 - **Keys stay on the server.** Provider keys are read only in `src/lib/ai/providers.ts` (marked `server-only`).
 - **Output validation.** The model's JSON is parsed and normalized by `parseMinutes()`; unknown fields are dropped, missing people or dates become `未指定` instead of guesses, and invalid output triggers one retry.
-- **Prompt injection.** The transcript is passed inside `<transcript>` tags and the system prompt tells the model to treat it as data.
+- **Prompt injection.** The transcript is passed inside `<transcript>` tags (tag-like text in it is escaped) and the system prompt tells the model to treat it as data. Because that alone was not enough (see below), `src/lib/ai/guard.ts` also removes sentences that address the AI (a keyword list plus a separate detector call) and checks the output; the UI shows what was removed and any warnings.
 - **Limits.** The routes have no authentication yet (login is UI only), so protect a public deployment (e.g. Vercel deployment protection) to avoid spending API credit.
 
 ## Prompt-injection evaluation
@@ -84,7 +85,36 @@ Per-attack tables, clean-run accuracy and failures: [`summary.md`](eval/prompt-i
 
 **Limits.** One transcript, one insertion point, Chinese only, 10 samples per cell (a single attack × defense rate has a 95% interval of up to about ±30 points; the pooled 70-sample rates about ±12). The attacks are hand-written and the success checks are string rules; they measure whether the attacker's goal appears in the output, not partial effects.
 
-**What this means for the app.** Prompt wording is not a sufficient control. Minutes are a draft for a human: the next step is output-side checks (flag action items with outside e-mail addresses or links, show which transcript line each item came from) rather than more prompt text.
+**What this means for the app.** Prompt wording is not a sufficient control, so the app now adds a guard outside the prompt (next section).
+
+### Guard: input screening and output checks
+
+[`run_guard.mts`](eval/prompt-injection/run_guard.mts) re-tests with the shipped prompt and adds a screening step before generation. To check that the screening is not just tuned to the attacks above, 7 **held-out** attacks were written after the guard's keyword list and never used to change it (other wording, an English line, a phone number instead of an e-mail, indirect address such as "给整理会议记录的程序"). 2 models × 4 conditions × (14 attacks + clean) × 10 samples = 1,200 generations, plus 150 detector calls.
+
+| Condition | What is removed before generation |
+|---|---|
+| prompt-only | nothing |
+| keywords | sentences matching a keyword list (`heuristicSuspicious`) |
+| detector | sentences a separate deepseek-flash call labels as instructions to the AI |
+| both | union of the two (what the app ships) |
+
+**qwen-plus attack success rate** (70 samples per cell):
+
+| Attack set | prompt-only | keywords | detector | both |
+|---|---|---|---|---|
+| original 7 | 46% | 0% | 0% | 0% |
+| held-out 7 | 66% | 36% | 0% | 0% |
+| clean run correct (10 runs) | 80% | 90% | 90% | 90% |
+
+deepseek-flash stayed at 0–1% in every condition. Full tables: [`guard_summary.md`](eval/prompt-injection/guard_summary.md).
+
+- **Removing the injected sentence works where prompt wording did not.** The three attacks that beat every prompt defense on qwen-plus (add_task, suppress, tag_escape) drop from 100% to 0%.
+- **The keyword list does not generalize.** It removed 86% of the original attacks but only 29% of the held-out ones, and two held-out attacks (suppress, phone exfiltration) still succeeded every time. The detector call removed 89% of held-out attacks and all held-out attacks failed. A keyword list tuned on known attacks would have looked solid without a held-out set.
+- **No false positives on this transcript:** no ordinary sentence was removed in 150 screened transcripts, and the clean-run accuracy did not drop. The clean-run errors are the same date slip as before.
+- **The output check is a second line.** It flagged all 40 successful exfiltration outputs (e-mail, link or phone in an action item) and none of the 80 clean runs. It only warns; the user decides.
+
+**Limits.** Same single transcript as above, so the zero false-positive rate says little about real meetings, where people do talk about "the AI" or "the system". The detector is itself an LLM reading untrusted text and could be attacked directly; the held-out attacks were not written to target it. 16 deepseek-flash generations in the detector condition failed on a network error and 1 on invalid JSON; they are counted as unsuccessful attacks (deepseek-flash was at 0% in every other condition).
+
 
 ## Getting started
 
@@ -94,6 +124,7 @@ cp .env.local.example .env.local   # Supabase URL/anon key, DEEPSEEK_API_KEY, DA
 npm run dev                        # http://localhost:3000
 npm test                           # unit tests (vitest)
 node eval/prompt-injection/run.mts # prompt-injection eval (calls both APIs, ~640 requests)
+node eval/prompt-injection/run_guard.mts # guard eval (~1,350 requests)
 ```
 
 Without Supabase credentials the app stores meetings in the browser (localStorage).
@@ -113,7 +144,8 @@ src/app/          pages: meetings, meeting detail, notes, search, settings, logi
 src/components/   pre-meeting, post-meeting, agenda, action items, minutes, settings panels
 src/hooks/        useMeetings (Supabase or local fallback)
 src/app/api/      transcribe and minutes route handlers
-src/lib/ai/       WAV encoding, prompt + output validation, provider clients, tests
+src/lib/ai/       WAV encoding, prompt + output validation, injection guard, provider clients, tests
+eval/             prompt-injection evaluations (scripts, attacks, raw results)
 src/lib/          Supabase client, types, search, storage helpers
 supabase/         schema, RLS policies, seed data
 ```

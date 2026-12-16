@@ -3,6 +3,7 @@
 import { useState, useRef } from "react"
 import { Meeting } from "@/lib/types"
 import { transcribeAudio, requestMinutes } from "@/lib/ai/client"
+import GuardNotice from "@/components/GuardNotice"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -369,6 +370,7 @@ export default function PostMeetingPanel({ meeting }: PostMeetingPanelProps) {
       <TabsContent value="minutes" className="space-y-4">
         {generatedMinutes && (
           <div className="space-y-4">
+            <GuardNotice guard={generatedMinutes.guard} />
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">

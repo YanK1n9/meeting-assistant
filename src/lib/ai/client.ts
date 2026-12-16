@@ -2,6 +2,7 @@
 // split into WAV chunks, and call the server routes.
 import { ASR_SAMPLE_RATE, CHUNK_SECONDS, encodeWav, splitSamples } from './wav'
 import type { GeneratedMinutes, MeetingContext } from './minutes'
+import type { GuardReport } from './guard'
 
 /** Decode an audio file and return 16 kHz mono WAV chunks of at most CHUNK_SECONDS each. */
 export async function audioFileToWavChunks(file: Blob): Promise<Blob[]> {
@@ -67,7 +68,7 @@ export async function transcribeAudio(
 export async function requestMinutes(
   meeting: MeetingContext,
   transcript: string,
-): Promise<GeneratedMinutes & { generatedAt: string }> {
+): Promise<GeneratedMinutes & { guard: GuardReport; generatedAt: string }> {
   const res = await fetch('/api/minutes', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

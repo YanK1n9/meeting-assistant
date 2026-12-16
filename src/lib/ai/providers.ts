@@ -2,6 +2,7 @@
 // Keys are read from the server environment and never sent to the browser.
 import 'server-only'
 import { buildMinutesMessages, parseMinutes, MinutesParseError, type MeetingContext, type GeneratedMinutes } from './minutes'
+import { buildDetectorMessages, checkMinutes, heuristicSuspicious, parseDetector, removeSentences, splitSentences, type GuardReport } from './guard'
 
 export class ProviderError extends Error {
   constructor(message: string, readonly status = 502) {
@@ -65,6 +66,35 @@ export async function transcribeWav(wav: ArrayBuffer): Promise<string> {
 
 const DEEPSEEK_BASE_URL = process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com'
 const DEEPSEEK_MODEL = process.env.DEEPSEEK_MODEL || 'deepseek-flash'
+
+/**
+ * Remove transcript sentences that look like instructions to the AI (keyword list plus a
+ * separate detector call), generate the minutes, then check the output. If the detector call
+ * fails, the keyword list alone is used.
+ */
+export async function generateGuardedMinutes(
+  meeting: MeetingContext,
+  transcript: string,
+): Promise<{ minutes: GeneratedMinutes; guard: GuardReport }> {
+  const sentences = splitSentences(transcript)
+  let detected: number[] = []
+  try {
+    const json = await postJson(
+      `${DEEPSEEK_BASE_URL}/chat/completions`,
+      requireEnv('DEEPSEEK_API_KEY'),
+      { model: DEEPSEEK_MODEL, messages: buildDetectorMessages(sentences), response_format: { type: 'json_object' }, max_tokens: 500 },
+      30_000,
+    )
+    const content = json?.choices?.[0]?.message?.content
+    if (typeof content === 'string') detected = parseDetector(content, sentences.length)
+  } catch (err) {
+    console.error('[guard] detector failed, using keywords only:', err instanceof Error ? err.message : err)
+  }
+  const drop = Array.from(new Set([...heuristicSuspicious(sentences), ...detected]))
+  const cleaned = removeSentences(transcript, sentences, drop)
+  const minutes = await generateMinutes(meeting, cleaned.transcript)
+  return { minutes, guard: { removed: cleaned.removed, warnings: checkMinutes(minutes, meeting.attendees ?? []) } }
+}
 
 export async function generateMinutes(meeting: MeetingContext, transcript: string): Promise<GeneratedMinutes> {
   const apiKey = requireEnv('DEEPSEEK_API_KEY')

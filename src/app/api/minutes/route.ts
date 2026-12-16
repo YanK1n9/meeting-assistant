@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { generateMinutes, ProviderError } from '@/lib/ai/providers'
+import { generateGuardedMinutes, ProviderError } from '@/lib/ai/providers'
 import { MAX_TRANSCRIPT_CHARS, type MeetingContext } from '@/lib/ai/minutes'
 
 export const runtime = 'nodejs'
@@ -30,8 +30,8 @@ export async function POST(req: Request) {
   }
 
   try {
-    const minutes = await generateMinutes(meeting, transcript)
-    return NextResponse.json({ minutes: { ...minutes, generatedAt: new Date().toISOString() } })
+    const { minutes, guard } = await generateGuardedMinutes(meeting, transcript)
+    return NextResponse.json({ minutes: { ...minutes, guard, generatedAt: new Date().toISOString() } })
   } catch (err) {
     if (err instanceof ProviderError) return NextResponse.json({ error: err.message }, { status: err.status })
     console.error('[minutes]', err)

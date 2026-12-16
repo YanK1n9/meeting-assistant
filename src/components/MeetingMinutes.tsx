@@ -2,6 +2,8 @@
 
 import { useState } from 'react'
 import { Meeting } from '@/lib/types'
+import type { GuardReport } from '@/lib/ai/guard'
+import GuardNotice from '@/components/GuardNotice'
 import { Sparkles, Edit3, Save, CheckCircle, AlertTriangle, MessageSquare, FileText, User, Calendar, RotateCcw, Download } from 'lucide-react'
 
 interface DiscussionItem {
@@ -29,6 +31,7 @@ interface MeetingMinutesData {
   decisions: string[]
   actionItems: ActionItem[]
   controversies: Controversy[]
+  guard?: GuardReport
   generatedAt: string
 }
 
@@ -136,6 +139,7 @@ ${c.views.map((v, j) => `- 观点 ${j + 1}: ${v}`).join('\n')}
 
   return (
     <div className="space-y-6">
+      <GuardNotice guard={minutes.guard} />
       <div className="bg-white rounded-xl border border-slate-200 p-6">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-3">
