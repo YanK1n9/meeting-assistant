@@ -37,3 +37,17 @@ Thumbs.db
 
 # Deploy env values (keep out of git)
 env.yaml
+
+# Real-meeting evaluation: meeting data must live outside the repo (MEETING_EVAL_DATA).
+# These patterns are a second line in case something is copied in by mistake.
+*.m4a
+*.mp3
+*.wav
+*.aac
+*.flac
+human_minutes.md
+points.json
+audit_key.json
+eval/real-meetings/**/*.csv
+eval/real-meetings/**/*.jsonl
+eval/real-meetings/data/

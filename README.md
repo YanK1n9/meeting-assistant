@@ -116,6 +116,10 @@ deepseek-flash stayed at 0–1% in every condition. Full tables: [`guard_summary
 **Limits.** Same single transcript as above, so the zero false-positive rate says little about real meetings, where people do talk about "the AI" or "the system". The detector is itself an LLM reading untrusted text and could be attacked directly; the held-out attacks were not written to target it. 16 deepseek-flash generations in the detector condition failed on a network error and 1 on invalid JSON; they are counted as unsuccessful attacks (deepseek-flash was at 0% in every other condition).
 
 
+## Real-meeting evaluation (in progress)
+
+[`eval/real-meetings`](eval/real-meetings) measures minutes quality on recorded group meetings: recall of the points in the human-written minutes, and a hallucination rate where every AI statement is checked against the transcript (human minutes are incomplete, so they cannot be the only reference). An LLM judge does the matching; a blind 20% human audit reports judge–human agreement (Cohen's κ). Variants: model, whole vs. segmented input, prompt v1 vs. v2, cloud vs. local. Meeting data never enters this repository.
+
 ## Getting started
 
 ```bash
