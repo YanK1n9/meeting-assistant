@@ -212,3 +212,51 @@ export function parseCsv(text: string): Record<string, string>[] {
   const [head, ...body] = rows.filter((r) => r.some((c) => c !== ''))
   return body.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ''])))
 }
+
+// ---------- ASR check and attribution of missed points ----------
+
+export type AsrStatus = 'present' | 'misrecognized' | 'absent'
+export interface AsrEntity { text: string; kind: string; result: 'correct' | 'misrecognized' | 'absent'; heard?: string }
+export interface AsrPointCheck { id: string; status: AsrStatus; entities: AsrEntity[]; evidence: string[] }
+
+export function asrSummary(checks: AsrPointCheck[]) {
+  const ents = checks.flatMap((c) => c.entities)
+  const byKind: Record<string, { n: number; correct: number; misrecognized: number }> = {}
+  for (const e of ents) {
+    const k = (byKind[e.kind] ??= { n: 0, correct: 0, misrecognized: 0 })
+    k.n++
+    if (e.result === 'correct') k.correct++
+    if (e.result === 'misrecognized') k.misrecognized++
+  }
+  const st = (s: AsrStatus) => checks.filter((c) => c.status === s).length
+  return {
+    points: checks.length,
+    present: st('present'),
+    misrecognized: st('misrecognized'),
+    absent: st('absent'),
+    entities: ents.length,
+    entityAccuracy: ents.length ? ents.filter((e) => e.result === 'correct').length / ents.length : null,
+    byKind,
+  }
+}
+
+/**
+ * Why was a human point missed (or only partly covered) by the AI minutes?
+ *   summarizer  the transcript has it, correctly recognized
+ *   asr_error   the transcript has it, but key information was misrecognized
+ *   asr_absent  not in the transcript (lost by ASR, or the human minutes added it from outside the meeting)
+ */
+export function attributeMisses(pj: PointJudgement[], checks: AsrPointCheck[]) {
+  const byId = new Map(checks.map((c) => [c.id, c.status]))
+  const out = { missed: 0, summarizer: 0, asr_error: 0, asr_absent: 0, unchecked: 0 }
+  for (const p of pj) {
+    if (p.coverage === 'covered') continue
+    out.missed++
+    const s = byId.get(p.id)
+    if (s === 'present') out.summarizer++
+    else if (s === 'misrecognized') out.asr_error++
+    else if (s === 'absent') out.asr_absent++
+    else out.unchecked++
+  }
+  return out
+}

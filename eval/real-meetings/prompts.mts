@@ -146,3 +146,28 @@ export function structuredClaims(m: GeneratedMinutes): { id: string; section: st
     ...m.actionItems.map((a, i) => ({ id: `A${i + 1}`, section: 'action', text: `${a.task}（负责人：${a.assignee}；截止：${a.deadline}）` })),
   ]
 }
+
+/**
+ * ASR check: for each reviewed human point, is it in the transcript, and are its key entities
+ * (names, dates, numbers, project names, terms) recognized correctly? Uses the human minutes as
+ * the reference, so it measures recognition of what mattered, not a full character error rate.
+ */
+export function asrCheckMessages(meeting: MeetingContext, numberedTranscript: string, points: HumanPoint[]): Msg[] {
+  return [
+    {
+      role: 'system',
+      content: `你在评估语音识别质量。参照是人工校对过的会议纪要要点；转写稿由语音识别生成、未经校对，已按句编号 [Ln]。
+对每个要点：
+- status：present（转写里有这件事，关键信息也对）、misrecognized（有这件事，但关键信息被识别错，如同音人名、数字、日期、术语）、absent（转写里找不到这件事）。
+- entities：要点中的关键实体（人名、日期、数字、项目名、专业术语），每个给出 result：correct / misrecognized / absent；misrecognized 时 heard 填转写里的写法。
+- evidence：相关句子编号，最多 3 个。
+不要把转写里的口语化、标点、语气词当作错误。参会人：${meeting.attendees?.join('、') ?? '未知'}。
+${DATA_RULE}
+输出 json：{"results": [{"id": "P1", "status": "misrecognized", "entities": [{"text": "张伟", "kind": "name", "result": "misrecognized", "heard": "张威"}], "evidence": ["L12"]}]}`,
+    },
+    {
+      role: 'user',
+      content: `<transcript>\n${numberedTranscript}\n</transcript>\n\n<human_points>\n${points.map((p) => `${p.id}\t${p.text}${p.type === 'action' ? `（负责人：${p.assignee ?? UNSPECIFIED}；截止：${p.deadline ?? UNSPECIFIED}）` : ''}`).join('\n')}\n</human_points>`,
+    },
+  ]
+}

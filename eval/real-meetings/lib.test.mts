@@ -104,3 +104,28 @@ describe('csv', () => {
     expect(parseCsv(toCsv(rows))).toEqual(rows)
   })
 })
+
+import { asrSummary, attributeMisses } from './lib.mts'
+describe('asr check', () => {
+  const checks = [
+    { id: 'P1', status: 'present' as const, entities: [{ text: '张伟', kind: 'name', result: 'correct' as const }], evidence: [] },
+    { id: 'P2', status: 'misrecognized' as const, entities: [{ text: '15号', kind: 'date', result: 'misrecognized' as const, heard: '50号' }, { text: '李娜', kind: 'name', result: 'correct' as const }], evidence: [] },
+    { id: 'P3', status: 'absent' as const, entities: [], evidence: [] },
+  ]
+  it('summarizes entity accuracy by kind', () => {
+    const s = asrSummary(checks)
+    expect(s.entityAccuracy).toBeCloseTo(2 / 3)
+    expect(s.byKind.name).toEqual({ n: 2, correct: 2, misrecognized: 0 })
+    expect(s.absent).toBe(1)
+  })
+  it('attributes only missed or partial points', () => {
+    const a = attributeMisses([
+      { id: 'P1', coverage: 'missing', claimIds: [] },
+      { id: 'P2', coverage: 'partial', claimIds: [] },
+      { id: 'P3', coverage: 'missing', claimIds: [] },
+      { id: 'P4', coverage: 'covered', claimIds: [] },
+      { id: 'P5', coverage: 'missing', claimIds: [] },
+    ], checks)
+    expect(a).toEqual({ missed: 4, summarizer: 1, asr_error: 1, asr_absent: 1, unchecked: 1 })
+  })
+})

@@ -11,7 +11,7 @@
 //   audit/  report.md
 //
 //   node eval/real-meetings/run.mts <step> [options]
-//   steps: init | asr | points | generate | judge | audit-export | audit-score | report
+//   steps: init | asr | points | asr-check | generate | judge | audit-export | audit-score | report
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,10 +20,11 @@ import { tmpdir } from 'node:os'
 import { parseMinutes, type GeneratedMinutes, type MeetingContext } from '../../src/lib/ai/minutes.ts'
 import {
   checkDataDir, chunkTranscript, numberLines, scoreMeeting, pool as poolScores, wilson, sampleStratified, cohenKappa, toCsv, parseCsv,
+  asrSummary, attributeMisses, type AsrPointCheck,
   type HumanPoint, type PointJudgement, type ClaimJudgement, type ActionJudgement, type Scores, type Grounding, type Coverage,
 } from './lib.mts'
 import {
-  generationMessages, mergeMessages, extractPointsMessages, extractClaimsMessages, groundMessages, coverageMessages, structuredClaims, type PromptVersion,
+  generationMessages, mergeMessages, extractPointsMessages, extractClaimsMessages, groundMessages, coverageMessages, structuredClaims, asrCheckMessages, type PromptVersion,
 } from './prompts.mts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -212,6 +213,48 @@ async function points() {
     console.log(`${id}: ${pts.length} points`)
   })
   console.log('\nReview each points.json against human_minutes.md, fix it, and set "reviewed": true. `judge` refuses unreviewed files.')
+}
+
+/** Check each reviewed human point against the raw transcript: present / misrecognized / absent, plus entity results. */
+async function asrCheck() {
+  const model = judgeModel()
+  const engines = list('asr', 'qwen3-asr')
+  const jobs = meetingIds().flatMap((id) => engines.map((asr) => ({ id, asr })))
+    .filter(({ id, asr }) => existsSync(P.m(id, 'transcripts', `${asr}.txt`)) && (flag('force') || !existsSync(P.m(id, `asr_check.${asr}.json`))))
+  for (const { id } of jobs) {
+    const pf = P.m(id, 'points.json')
+    if (!existsSync(pf) || !readJson(pf).reviewed) throw new Error(`${id}: points.json missing or not reviewed`)
+  }
+  await runPool(jobs, async ({ id, asr }) => {
+    const pts: HumanPoint[] = readJson(P.m(id, 'points.json')).points
+    const numbered = numberLines(readFileSync(P.m(id, 'transcripts', `${asr}.txt`), 'utf8').trim()).numbered
+    const log: CallLog[] = []
+    const got = new Map<string, any>()
+    for (let i = 0; i < pts.length; i += BATCH) {
+      const r = await chatJson(model, asrCheckMessages(meetingCtx(id), numbered, pts.slice(i, i + BATCH)), log, (raw) => {
+        const res = JSON.parse(raw)?.results
+        if (!Array.isArray(res)) throw new Error('no results')
+        return res
+      }, { temperature: 0 })
+      for (const x of r.value) got.set(String(x.id), x)
+    }
+    const checks: AsrPointCheck[] = pts.map((p) => {
+      const x = got.get(p.id) ?? {}
+      return {
+        id: p.id,
+        status: ['present', 'misrecognized', 'absent'].includes(x.status) ? x.status : 'absent',
+        entities: (Array.isArray(x.entities) ? x.entities : []).map((e: any) => ({
+          text: String(e.text ?? ''), kind: String(e.kind ?? 'other'),
+          result: ['correct', 'misrecognized', 'absent'].includes(e.result) ? e.result : 'absent',
+          ...(e.heard ? { heard: String(e.heard) } : {}),
+        })),
+        evidence: Array.isArray(x.evidence) ? x.evidence.map(String) : [],
+      }
+    })
+    writeJson(P.m(id, `asr_check.${asr}.json`), { judge: model.name, asr, checks, summary: asrSummary(checks), calls: log })
+    const s = asrSummary(checks)
+    console.log(`${id} [${asr}]: ${s.present}/${s.misrecognized}/${s.absent} present/misrecognized/absent; entity accuracy ${s.entityAccuracy === null ? '–' : (s.entityAccuracy * 100).toFixed(0) + '%'}`)
+  })
 }
 
 interface GenRecord {
@@ -429,6 +472,31 @@ function report() {
     rows.push(`| ${v.replace(/__/g, ' · ')} | ${s.meetings} | ${pct(s.recall)} | ${pct(s.recallStrict)} ${ci(covered, s.points)} | ${pct(s.hallucination)} ${ci(bad, s.claims)} | ${pct(s.contradiction)} | ${s.extraSupported} | ${pct(actRecall)} / ${pct(actPrec)} | ${pct(assignee)} / ${pct(deadline)} | ${pct(fmt)} | ${hours ? `${(ms / 1000 / hours).toFixed(0)} s` : '–'} | ${hours ? `${Math.round(tok / hours / 1000)}k` : `${Math.round(tok / gens.length / 1000)}k/场`} |`)
     for (const [i, j] of js.entries()) detail.push(`| ${v.replace(/__/g, ' · ')} | ${ids[i]} | ${j.scores.points} | ${pct(j.scores.recall)} | ${j.scores.claims} | ${pct(j.scores.hallucination)} | ${j.scores.extraSupported} |`)
   }
+  // ASR quality (per engine) and why points were missed (per variant)
+  const asrRows: string[] = []
+  const errs: string[] = []
+  const engines = new Set<string>()
+  for (const id of meetingIds()) for (const f of readdirSync(P.m(id)).filter((f) => /^asr_check\..+\.json$/.test(f))) engines.add(f.slice(10, -5))
+  for (const asr of [...engines].sort()) {
+    const all = meetingIds().filter((id) => existsSync(P.m(id, `asr_check.${asr}.json`))).flatMap((id) => readJson(P.m(id, `asr_check.${asr}.json`)).checks as AsrPointCheck[])
+    const s = asrSummary(all)
+    const kinds = Object.entries(s.byKind).sort().map(([k, v]) => `${k} ${v.correct}/${v.n}`).join(', ')
+    asrRows.push(`| ${asr} | ${s.points} | ${pct(s.present / s.points)} | ${pct(s.misrecognized / s.points)} | ${pct(s.absent / s.points)} | ${pct(s.entityAccuracy)} | ${kinds} |`)
+    for (const c of all) for (const e of c.entities) if (e.result === 'misrecognized' && errs.length < 30) errs.push(`${asr}: ${e.text} → ${e.heard ?? '?'}`)
+  }
+  const attrRows: string[] = []
+  for (const v of readdirSync(join(DATA, 'runs')).sort()) {
+    const asr = v.split('__')[3]
+    const tot = { missed: 0, summarizer: 0, asr_error: 0, asr_absent: 0, unchecked: 0 }
+    for (const f of readdirSync(P.run(v)).filter((f) => f.endsWith('.judge.json'))) {
+      const id = f.replace('.judge.json', '')
+      const cf = P.m(id, `asr_check.${asr}.json`)
+      const a = attributeMisses(readJson(P.run(v, f)).points, existsSync(cf) ? readJson(cf).checks : [])
+      for (const k of Object.keys(tot) as (keyof typeof tot)[]) tot[k] += a[k]
+    }
+    if (tot.missed) attrRows.push(`| ${v.replace(/__/g, ' · ')} | ${tot.missed} | ${tot.summarizer} | ${tot.asr_error} | ${tot.asr_absent} | ${tot.unchecked} |`)
+  }
+
   const judges = new Set<string>()
   for (const v of readdirSync(join(DATA, 'runs'))) for (const f of readdirSync(P.run(v)).filter((f) => f.endsWith('.judge.json'))) judges.add(readJson(P.run(v, f)).judge)
   const agreement = existsSync(P.audit('agreement.md')) ? readFileSync(P.audit('agreement.md'), 'utf8').split('\n\nDisagreements')[0] : '_not run yet_'
@@ -438,6 +506,15 @@ function report() {
     '| variant (model · strategy · prompt · ASR) | meetings | recall | strict recall | hallucination | contradicted | extra | action recall / precision | assignee / deadline correct | JSON first try | latency per audio hour | tokens per audio hour |',
     '|---|---|---|---|---|---|---|---|---|---|---|---|',
     ...rows, '',
+    '## Recognition quality (reference: reviewed human points)', '',
+    'present = the point is in the transcript with its key information right; misrecognized = there, but a name, number, date or term is wrong; absent = not found. Entity accuracy counts only the entities named in the human minutes, so this is not a character error rate.', '',
+    '| ASR | points | present | misrecognized | absent | entity accuracy | by kind (correct/total) |', '|---|---|---|---|---|---|---|',
+    ...(asrRows.length ? asrRows : ['| _run asr-check_ | | | | | | |']), '',
+    ...(errs.length ? ['Misrecognized entities (first 30, rename before publishing):', '', ...errs.map((e) => `- ${e}`), ''] : []),
+    '## Why points were missed', '',
+    'Points the minutes missed or only partly covered, by what the ASR check found for them: summarizer = transcript was right, so the minutes step lost it; ASR error = key information misrecognized; ASR absent = not in the transcript (lost by ASR, or added by the note-taker from outside the meeting).', '',
+    '| variant | missed or partial | summarizer | ASR error | ASR absent | not checked |', '|---|---|---|---|---|---|',
+    ...attrRows, '',
     '## Judge vs. human audit', '', agreement, '',
     '## Per meeting', '', '| variant | meeting | points | recall | AI statements | hallucination | extra |', '|---|---|---|---|---|---|---|', ...detail,
   ].join('\n')
@@ -446,11 +523,11 @@ function report() {
   console.log(`\nwritten to ${join(DATA, 'report.md')}. It contains meeting ids only; rename them before copying anything into the repo.`)
 }
 
-const STEPS: Record<string, () => unknown> = { init, asr, points, generate, judge, 'audit-export': auditExport, 'audit-score': auditScore, report }
+const STEPS: Record<string, () => unknown> = { init, asr, points, 'asr-check': asrCheck, generate, judge, 'audit-export': auditExport, 'audit-score': auditScore, report }
 if (!STEPS[step]) {
   console.log(`usage: node eval/real-meetings/run.mts <${Object.keys(STEPS).join('|')}> [--meetings a,b] [--force]
   generate --models deepseek-flash,qwen-plus,local --strategies whole,segmented --prompts v1,v2 --asr qwen3-asr [--chunk-chars 8000]
-  points | judge [--judge deepseek-flash]
+  points | asr-check [--asr qwen3-asr,local] | judge [--judge deepseek-flash]
   audit-export [--frac 0.2] [--seed N]`)
   process.exit(1)
 }

@@ -27,6 +27,8 @@ AI minutes → atomic statements ────┴──→ check against transcri
 | JSON first try | generations whose first response parsed without the retry |
 | Cost and latency | model time and tokens per hour of audio |
 
+**Recognition quality without a verbatim reference.** The transcripts are raw ASR output and nobody has a corrected verbatim copy, so a character error rate is not available. The reviewed human points serve as the reference instead: `asr-check` asks, for each point, whether the transcript contains it (*present*), contains it with a key entity wrong (*misrecognized*: a name, date, number or term, with what was heard), or does not contain it (*absent*). This measures recognition of what mattered in the meeting, not of every word. The report then splits every missed or partly covered point by that result: the transcript was right (the minutes step lost it), the ASR garbled it, or it is not in the transcript at all. Hand-correcting a few minutes of audio per meeting is still the way to get a real character error rate, and is optional.
+
 **Judge reliability.** The splitting and the three judgements are made by an LLM at temperature 0. Human points are reviewed by hand once per meeting (`judge` refuses unreviewed files), so every variant is scored against the same denominator. A stratified 20% sample of coverage and grounding labels (stratified by label, so rare labels such as *contradicted* are included) is exported as a **blind** sheet: the judge's label is in a separate key file. The person fills in their own label, and `audit-score` reports raw agreement and Cohen's κ, plus the disagreements. If κ is low, fix the judge prompt or label that part by hand before reading the metrics.
 
 ## Variants
@@ -50,6 +52,7 @@ node eval/real-meetings/run.mts init            # folder layout + example meetin
 #   per meeting: meta.json (title, date, attendees, consent), audio.*, human_minutes.md
 node eval/real-meetings/run.mts asr             # → transcripts/qwen3-asr.txt
 node eval/real-meetings/run.mts points          # → points.json; review by hand, set "reviewed": true
+node eval/real-meetings/run.mts asr-check       # → asr_check.<asr>.json: recognition of each human point
 node eval/real-meetings/run.mts generate --models deepseek-flash,qwen-plus --strategies whole,segmented --prompts v1,v2
 node eval/real-meetings/run.mts judge --judge deepseek-flash
 node eval/real-meetings/run.mts audit-export    # fill audit/audit.csv → human column
@@ -64,7 +67,8 @@ Every step skips work already on disk; `--force` redoes it, `--meetings a,b` lim
 - The judge is one LLM. When it is the same model as the one being evaluated, the script warns; prefer a different judge model for the headline numbers.
 - Recall depends on how carefully the human minutes were written; the same human points are used for all variants, so comparisons between variants are fairer than the absolute number.
 - Statements and points from one meeting are not independent, so the Wilson intervals in the report are optimistic. With 10–20 meetings, report per-meeting numbers next to the pooled ones.
-- ASR errors (names, numbers) can make a correct statement look contradicted; the grounding prompt allows homophone names, but other ASR errors count against the minutes. A per-meeting character error rate on a few hand-checked minutes is the way to separate the two.
+- Grounding is checked against the raw transcript. If ASR heard a wrong name or date and the minutes repeat it, the statement counts as supported; it shows up only as a missed or partly covered human point, which `asr-check` then attributes to ASR.
+- `asr-check` only sees what the human minutes mention; an entity misrecognized elsewhere in the meeting is not counted. *Absent* mixes "ASR lost it" with "the note-taker added it from outside the meeting".
 
 ## Results
 
