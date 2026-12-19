@@ -35,7 +35,8 @@ AI minutes → atomic statements ────┴──→ check against transcri
 
 | Axis | Values |
 |---|---|
-| model | `deepseek-flash`, `qwen-plus`, `local` (any OpenAI-compatible server: `LOCAL_LLM_URL`, `LOCAL_LLM_MODEL`) |
+| model | `deepseek-flash` (DeepSeek API), `qwen-plus`, `deepseek-v4.1-flash`, `qwen4-35b-a3b` (open-weight, stand-in for a local deployment) via Bailian, `local` (any OpenAI-compatible server: `LOCAL_LLM_URL`, `LOCAL_LLM_MODEL`) |
+| judge | `qwen4-max` (default), `glm-5.4` or `kimi-k3.1-pro` for a cross-check on a few meetings; all via Bailian with `DASHSCOPE_API_KEY` |
 | strategy | `whole` (one call) or `segmented` (sentence-aligned chunks of `--chunk-chars`, minutes per chunk, then a merge call) |
 | prompt | `v1` = the prompt the app ships; `v2` = v1 + numbered transcript, `refs` evidence on every item, and a rule to cover the second half of the meeting |
 | ASR | `qwen3-asr` (cloud, via `asr` step) or any `transcripts/<name>.txt` you produce, e.g. FunASR / Whisper on a local machine |
@@ -49,6 +50,7 @@ Requires Node 22.6+ (type stripping) and, for the `asr` step, `ffmpeg` on PATH. 
 ```bash
 export MEETING_EVAL_DATA=/path/outside/repo
 node eval/real-meetings/run.mts init            # folder layout + example meeting
+node eval/real-meetings/run.mts estimate --variants 4   # token estimate before spending quota
 #   per meeting: meta.json (title, date, attendees, consent), audio.*, human_minutes.md
 node eval/real-meetings/run.mts asr             # → transcripts/qwen3-asr.txt
 node eval/real-meetings/run.mts points          # → points.json; review by hand, set "reviewed": true
@@ -64,6 +66,7 @@ Every step skips work already on disk; `--force` redoes it, `--meetings a,b` lim
 
 ## Known limits
 
+- Free quota on Bailian is about 1M tokens per model; judging 15 meetings × 8 variants needs over 10M. Run `estimate` first, judge the key comparisons with `qwen4-max`, and cross-check 2–3 meetings with `glm-5.4`: if both judges rank the variants the same way, the ranking does not depend on the judge.
 - The judge is one LLM. When it is the same model as the one being evaluated, the script warns; prefer a different judge model for the headline numbers.
 - Recall depends on how carefully the human minutes were written; the same human points are used for all variants, so comparisons between variants are fairer than the absolute number.
 - Statements and points from one meeting are not independent, so the Wilson intervals in the report are optimistic. With 10–20 meetings, report per-meeting numbers next to the pooled ones.

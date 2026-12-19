@@ -70,9 +70,16 @@ const meetingCtx = (id: string): MeetingContext => {
 
 // ---------- models ----------
 interface Model { name: string; url: string; key?: string; model: string }
+const bailian = (model: string): Model => ({ name: model, url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', key: 'DASHSCOPE_API_KEY', model })
 const MODELS: Record<string, () => Model> = {
   'deepseek-flash': () => ({ name: 'deepseek-flash', url: 'https://api.deepseek.com/chat/completions', key: 'DEEPSEEK_API_KEY', model: 'deepseek-flash' }),
-  'qwen-plus': () => ({ name: 'qwen-plus', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', key: 'DASHSCOPE_API_KEY', model: 'qwen-plus' }),
+  'qwen-plus': () => bailian('qwen-plus'),
+  // Alibaba Cloud Model Studio (Bailian), same endpoint and key. Free quota per model is about 1M tokens.
+  'qwen4-max': () => bailian('qwen4-max'), // default judge: different model from those under test
+  'glm-5.4': () => bailian('glm-5.4'), // cross-check judge from another model family
+  'kimi-k3.1-pro': () => bailian('kimi-k3.1-pro'),
+  'qwen4-35b-a3b': () => bailian('qwen4-35b-a3b'), // open-weight: stand-in for a local deployment
+  'deepseek-v4.1-flash': () => bailian(process.env.BAILIAN_DEEPSEEK_MODEL ?? 'deepseek-v4.1-flash-1214'),
   // Any OpenAI-compatible server on the lab machine (vLLM, Ollama, ...). Nothing leaves the network.
   local: () => ({ name: 'local', url: `${process.env.LOCAL_LLM_URL?.replace(/\/$/, '') ?? 'http://localhost:11434/v1'}/chat/completions`, key: process.env.LOCAL_LLM_KEY ? 'LOCAL_LLM_KEY' : undefined, model: process.env.LOCAL_LLM_MODEL ?? 'qwen2.5:14b' }),
 }
@@ -90,7 +97,7 @@ async function chat(model: Model, messages: unknown[], log: CallLog[], opts: { t
     const res = await fetch(model.url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-      body: JSON.stringify({ model: model.model, messages, response_format: { type: 'json_object' }, max_tokens: opts.maxTokens ?? 8000, ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}) }),
+      body: JSON.stringify({ model: model.model, messages, response_format: { type: 'json_object' }, max_tokens: opts.maxTokens ?? 16000, ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}) }),
       signal: AbortSignal.timeout(300_000),
     }).catch(() => null)
     if (res?.ok) {
@@ -190,7 +197,7 @@ async function asr() {
   }
 }
 
-const judgeModel = () => getModel(opt('judge', process.env.JUDGE_MODEL ?? 'deepseek-flash'))
+const judgeModel = () => getModel(opt('judge', process.env.JUDGE_MODEL ?? 'qwen4-max'))
 
 /** Split each human minutes file into atomic points. Review points.json by hand before judging. */
 async function points() {
@@ -255,6 +262,35 @@ async function asrCheck() {
     const s = asrSummary(checks)
     console.log(`${id} [${asr}]: ${s.present}/${s.misrecognized}/${s.absent} present/misrecognized/absent; entity accuracy ${s.entityAccuracy === null ? '–' : (s.entityAccuracy * 100).toFixed(0) + '%'}`)
   })
+}
+
+/**
+ * Rough token estimate before spending quota (Chinese text ≈ 1 token per character, plus prompt
+ * overhead). Judge input dominates: the numbered transcript is sent once per batch of 25 claims.
+ */
+function estimate() {
+  const variants = Number(opt('variants', '1'))
+  const claimsPerMeeting = Number(opt('claims', '60'))
+  let gen = 0, judgeTok = 0, asrTok = 0, chars = 0
+  const ids = meetingIds()
+  for (const id of ids) {
+    const tdir = P.m(id, 'transcripts')
+    const t = existsSync(tdir) ? readdirSync(tdir).find((f) => f.endsWith('.txt')) : undefined
+    const n = t ? readFileSync(join(tdir, t), 'utf8').length : Number(opt('chars', '30000'))
+    chars += n
+    const pts = existsSync(P.m(id, 'points.json')) ? readJson(P.m(id, 'points.json')).points.length : 30
+    const T = n * 1.1 + 1500
+    gen += T + 3000
+    const batches = Math.ceil(claimsPerMeeting / BATCH)
+    judgeTok += batches * (T + 2500) + 6000 /* claims + coverage */
+    asrTok += Math.ceil(pts / BATCH) * (T + 3000)
+  }
+  const M = (x: number) => `${(x / 1e6).toFixed(2)}M`
+  console.log(`${ids.length} meetings, ${Math.round(chars / 1000)}k transcript chars, ${variants} variant(s), ~${claimsPerMeeting} AI statements per minutes
+  generate:   ${M(gen * variants)}  (per model)
+  asr-check:  ${M(asrTok)}  (judge model, once per ASR engine)
+  judge:      ${M(judgeTok * variants)}  (judge model)
+  judge model total: ${M(asrTok + judgeTok * variants)} (input-dominated; reasoning tokens add some output on top) — free quota is about 1M per model; beyond it is billed unless "用完即停" is on.`)
 }
 
 interface GenRecord {
@@ -523,11 +559,12 @@ function report() {
   console.log(`\nwritten to ${join(DATA, 'report.md')}. It contains meeting ids only; rename them before copying anything into the repo.`)
 }
 
-const STEPS: Record<string, () => unknown> = { init, asr, points, 'asr-check': asrCheck, generate, judge, 'audit-export': auditExport, 'audit-score': auditScore, report }
+const STEPS: Record<string, () => unknown> = { init, estimate, asr, points, 'asr-check': asrCheck, generate, judge, 'audit-export': auditExport, 'audit-score': auditScore, report }
 if (!STEPS[step]) {
   console.log(`usage: node eval/real-meetings/run.mts <${Object.keys(STEPS).join('|')}> [--meetings a,b] [--force]
   generate --models deepseek-flash,qwen-plus,local --strategies whole,segmented --prompts v1,v2 --asr qwen3-asr [--chunk-chars 8000]
-  points | asr-check [--asr qwen3-asr,local] | judge [--judge deepseek-flash]
+  estimate [--variants 4] [--claims 60]
+  points | asr-check [--asr qwen3-asr,local] | judge [--judge qwen4-max|glm-5.4|kimi-k3.1-pro]
   audit-export [--frac 0.2] [--seed N]`)
   process.exit(1)
 }
