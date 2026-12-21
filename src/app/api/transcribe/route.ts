@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { requireUser } from '@/lib/server/auth'
 import { transcribeWav, ProviderError } from '@/lib/ai/providers'
 
 export const runtime = 'nodejs'
@@ -7,6 +8,8 @@ export const runtime = 'nodejs'
 const MAX_BYTES = 4 * 1024 * 1024
 
 export async function POST(req: Request) {
+  const user = await requireUser()
+  if (user instanceof NextResponse) return user
   let form: FormData
   try {
     form = await req.formData()

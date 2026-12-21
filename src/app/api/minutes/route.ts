@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { requireUser } from '@/lib/server/auth'
 import { generateGuardedMinutes, ProviderError } from '@/lib/ai/providers'
 import { MAX_TRANSCRIPT_CHARS, type MeetingContext } from '@/lib/ai/minutes'
 
@@ -6,6 +7,8 @@ export const runtime = 'nodejs'
 export const maxDuration = 60
 
 export async function POST(req: Request) {
+  const user = await requireUser()
+  if (user instanceof NextResponse) return user
   let body: any
   try {
     body = await req.json()

@@ -1,215 +1,57 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback } from 'react'
 import { Meeting, MeetingType } from '@/lib/types'
-import {
-  getMeetings as getMeetingsFromSupabase,
-  createMeeting as createMeetingInSupabase,
-  updateMeeting as updateMeetingInSupabase,
-  deleteMeeting as deleteMeetingInSupabase,
-  getCurrentUser,
-} from '@/lib/supabase'
-import { getMeetings as getMeetingsFromStorage, saveMeetings, generateId } from '@/lib/storage'
+import { getMeetings, saveMeetings, deleteMeetingData, generateId } from '@/lib/storage'
 
-function isSupabaseAvailable(): boolean {
-  return !!(
-    process.env.NEXT_PUBLIC_SUPABASE_URL &&
-    process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://placeholder.supabase.co' &&
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY &&
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY !== 'placeholder-key'
-  )
+export interface MeetingFormData {
+  title: string
+  scheduled_at: string
+  attendees: string[]
+  location: string
+  meeting_type: MeetingType
 }
 
+const byDate = (a: Meeting, b: Meeting) =>
+  new Date(a.scheduled_at || '').getTime() - new Date(b.scheduled_at || '').getTime()
+
+/** Meetings of the signed-in user. The store is already loaded by AppShell, so this is synchronous. */
 export function useMeetings() {
-  const [meetings, setMeetings] = useState<Meeting[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [meetings, setMeetings] = useState<Meeting[]>(() => [...getMeetings()].sort(byDate))
 
-  const fetchMeetings = useCallback(async () => {
-    try {
-      setLoading(true)
-      setError(null)
-
-      if (isSupabaseAvailable()) {
-        const user = await getCurrentUser()
-        const data = await getMeetingsFromSupabase(user?.id)
-        setMeetings(data || [])
-      } else {
-        const data = getMeetingsFromStorage()
-        setMeetings(data)
-      }
-    } catch (err: any) {
-      console.error('获取会议列表失败:', err)
-      const data = getMeetingsFromStorage()
-      setMeetings(data)
-      if (isSupabaseAvailable()) {
-        setError(err.message || 'Supabase 连接失败，已切换到本地存储')
-      }
-    } finally {
-      setLoading(false)
-    }
+  const commit = useCallback((next: Meeting[]) => {
+    const sorted = [...next].sort(byDate)
+    saveMeetings(sorted)
+    setMeetings(sorted)
   }, [])
 
-  useEffect(() => {
-    fetchMeetings()
-  }, [fetchMeetings])
-
-  const addMeeting = async (data: {
-    title: string
-    scheduled_at: string
-    attendees: string[]
-    location: string
-    meeting_type: MeetingType
-  }) => {
+  const addMeeting = async (data: MeetingFormData) => {
     const now = new Date().toISOString()
-    const newMeeting: Meeting = {
+    const meeting: Meeting = {
       id: generateId(),
-      user_id: 'demo',
+      user_id: 'self',
       title: data.title,
       scheduled_at: data.scheduled_at,
       attendees: data.attendees,
       location: data.location,
       meeting_type: data.meeting_type,
       status: 'upcoming',
-      duration_min: 90,
+      duration_min: 0, // unknown: statistics fall back to the agenda total
       tags: [],
       created_at: now,
       updated_at: now,
     }
-
-    try {
-      if (isSupabaseAvailable()) {
-        const user = await getCurrentUser()
-        const supabaseMeeting = await createMeetingInSupabase({
-          ...newMeeting,
-          user_id: user?.id || 'demo',
-        })
-        if (supabaseMeeting) {
-          setMeetings((prev) =>
-            [...prev, supabaseMeeting].sort(
-              (a, b) =>
-                new Date(a.scheduled_at || '').getTime() - new Date(b.scheduled_at || '').getTime()
-            )
-          )
-          return supabaseMeeting
-        }
-      }
-
-      const current = getMeetingsFromStorage()
-      const updated = [...current, newMeeting]
-      saveMeetings(updated)
-      setMeetings((prev) =>
-        [...prev, newMeeting].sort(
-          (a, b) =>
-            new Date(a.scheduled_at || '').getTime() - new Date(b.scheduled_at || '').getTime()
-        )
-      )
-      return newMeeting
-    } catch (err: any) {
-      console.error('创建会议失败:', err)
-      const current = getMeetingsFromStorage()
-      const updated = [...current, newMeeting]
-      saveMeetings(updated)
-      setMeetings((prev) =>
-        [...prev, newMeeting].sort(
-          (a, b) =>
-            new Date(a.scheduled_at || '').getTime() - new Date(b.scheduled_at || '').getTime()
-        )
-      )
-      return newMeeting
-    }
+    commit([...getMeetings(), meeting])
+    return meeting
   }
 
-  const updateMeeting = async (id: string, data: {
-    title: string
-    scheduled_at: string
-    attendees: string[]
-    location: string
-    meeting_type: MeetingType
-  }) => {
-    try {
-      if (isSupabaseAvailable()) {
-        const updated = await updateMeetingInSupabase(id, {
-          title: data.title,
-          scheduled_at: data.scheduled_at,
-          attendees: data.attendees,
-          location: data.location,
-          meeting_type: data.meeting_type,
-          updated_at: new Date().toISOString(),
-        })
-        if (updated) {
-          setMeetings((prev) =>
-            prev.map((m) => (m.id === id ? updated : m)).sort(
-              (a, b) =>
-                new Date(a.scheduled_at || '').getTime() - new Date(b.scheduled_at || '').getTime()
-            )
-          )
-          return updated
-        }
-      }
-
-      const current = getMeetingsFromStorage()
-      const updated = current.map((m) =>
-        m.id === id
-          ? {
-              ...m,
-              title: data.title,
-              scheduled_at: data.scheduled_at,
-              attendees: data.attendees,
-              location: data.location,
-              meeting_type: data.meeting_type,
-              updated_at: new Date().toISOString(),
-            }
-          : m
-      )
-      saveMeetings(updated)
-      const meeting = updated.find((m) => m.id === id)!
-      setMeetings((prev) =>
-        prev.map((m) => (m.id === id ? meeting : m)).sort(
-          (a, b) =>
-            new Date(a.scheduled_at || '').getTime() - new Date(b.scheduled_at || '').getTime()
-        )
-      )
-      return meeting
-    } catch (err: any) {
-      console.error('更新会议失败:', err)
-      const current = getMeetingsFromStorage()
-      const updated = current.map((m) =>
-        m.id === id
-          ? {
-              ...m,
-              title: data.title,
-              scheduled_at: data.scheduled_at,
-              attendees: data.attendees,
-              location: data.location,
-              meeting_type: data.meeting_type,
-              updated_at: new Date().toISOString(),
-            }
-          : m
-      )
-      saveMeetings(updated)
-      const meeting = updated.find((m) => m.id === id)!
-      setMeetings((prev) =>
-        prev.map((m) => (m.id === id ? meeting : m)).sort(
-          (a, b) =>
-            new Date(a.scheduled_at || '').getTime() - new Date(b.scheduled_at || '').getTime()
-        )
-      )
-      return meeting
-    }
+  const updateMeeting = async (id: string, data: MeetingFormData) => {
+    const now = new Date().toISOString()
+    commit(getMeetings().map((m) => (m.id === id ? { ...m, ...data, updated_at: now } : m)))
   }
 
   const deleteMeeting = async (id: string) => {
-    try {
-      if (isSupabaseAvailable()) {
-        await deleteMeetingInSupabase(id)
-      }
-    } catch (err: any) {
-      console.error('Supabase 删除失败:', err)
-    }
-
-    const current = getMeetingsFromStorage()
-    saveMeetings(current.filter((m) => m.id !== id))
-    setMeetings((prev) => prev.filter((m) => m.id !== id))
+    commit(getMeetings().filter((m) => m.id !== id))
+    deleteMeetingData(id)
   }
 
-  return { meetings, loading, error, addMeeting, updateMeeting, deleteMeeting, refresh: fetchMeetings }
+  return { meetings, loading: false, error: null as string | null, addMeeting, updateMeeting, deleteMeeting }
 }

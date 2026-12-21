@@ -5,6 +5,7 @@ import { SearchResult, MeetingType, MEETING_TYPE_LABELS, MEETING_TYPE_COLORS } f
 import { searchMeetings, SearchFilters, getAllTags, getAllAttendees } from '@/lib/search'
 import { Search, Filter, X, Calendar, Users, Tag, FileText, Sparkles, ArrowRight } from 'lucide-react'
 import Link from 'next/link'
+import Navbar from '@/components/Navbar'
 
 export default function SearchPage() {
   const [query, setQuery] = useState('')
@@ -78,18 +79,7 @@ export default function SearchPage() {
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <nav className="bg-white border-b border-slate-200 sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-6 py-4">
-          <div className="flex items-center gap-4">
-            <Link href="/" className="flex items-center gap-2">
-              <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
-                <Search className="w-4 h-4 text-white" />
-              </div>
-              <span className="text-lg font-bold text-slate-900">会议纪要搜索</span>
-            </Link>
-          </div>
-        </div>
-      </nav>
+      <Navbar />
 
       <div className="max-w-5xl mx-auto px-6 py-8">
         <div className="relative mb-6">
@@ -312,9 +302,6 @@ function SearchResultCard({ result, index }: { result: SearchResult; index: numb
             {date.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })}
           </span>
         </div>
-        <span className="text-xs text-slate-400">
-          相关度: {Math.round(result.relevance * 10)}%
-        </span>
       </div>
 
       <Link href={`/meetings/${meeting.id}`} className="block">

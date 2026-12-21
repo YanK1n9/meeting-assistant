@@ -1,6 +1,8 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import { kvGet, kvSet } from '@/lib/kv'
+import { meetingKey } from '@/lib/storage'
 import { Meeting, MeetingType } from '@/lib/types'
 import { GripVertical, Plus, Trash2, Clock, Sparkles, ArrowUp, ArrowDown } from 'lucide-react'
 
@@ -17,28 +19,28 @@ interface AgendaPanelProps {
 }
 
 const AGENDA_TEMPLATES: Record<MeetingType, string[]> = {
-  '项目推进': [
+  project_review: [
     '项目进度回顾',
     '关键里程碑检查',
     '风险和问题讨论',
     '资源需求确认',
     '下一步行动计划',
   ],
-  '客户拜访': [
+  client_visit: [
     '客户需求回顾',
     '产品演示',
     '方案讨论',
     '商务条款沟通',
     '后续跟进安排',
   ],
-  '周例会': [
+  weekly_standup: [
     '上周工作总结',
     '本周工作计划',
     '跨团队协作事项',
     '问题和风险同步',
     '其他事项',
   ],
-  '其他': [
+  other: [
     '会议目标确认',
     '主要议题讨论',
     '决策事项确认',
@@ -55,11 +57,16 @@ export default function AgendaPanel({ meeting }: AgendaPanelProps) {
   const [newItemDescription, setNewItemDescription] = useState('')
   const [showAddForm, setShowAddForm] = useState(false)
 
+  const saveAgendaItems = (items: AgendaItem[]) => {
+    setAgendaItems(items)
+    kvSet(meetingKey.agenda(meeting.id), items)
+  }
+
   useEffect(() => {
-    const templates = AGENDA_TEMPLATES[meeting.meeting_type] || AGENDA_TEMPLATES['其他']
-    const saved = localStorage.getItem(`agenda_${meeting.id}`)
+    const templates = AGENDA_TEMPLATES[meeting.meeting_type as MeetingType] || AGENDA_TEMPLATES.other
+    const saved = kvGet<AgendaItem[]>(meetingKey.agenda(meeting.id))
     if (saved) {
-      setAgendaItems(JSON.parse(saved))
+      setAgendaItems(saved)
     } else {
       const items: AgendaItem[] = templates.map((title, i) => ({
         id: `agenda_${i}`,
@@ -68,14 +75,12 @@ export default function AgendaPanel({ meeting }: AgendaPanelProps) {
         description: '',
         order: i,
       }))
-      setAgendaItems(items)
+      // Persist the template so statistics and other views see the agenda that is shown.
+      saveAgendaItems(items)
     }
   }, [meeting])
 
-  const saveAgenda = (items: AgendaItem[]) => {
-    setAgendaItems(items)
-    localStorage.setItem(`agenda_${meeting.id}`, JSON.stringify(items))
-  }
+  const saveAgenda = saveAgendaItems
 
   const handleDragStart = (id: string) => {
     setDraggedItem(id)
@@ -144,7 +149,7 @@ export default function AgendaPanel({ meeting }: AgendaPanelProps) {
   const totalDuration = agendaItems.reduce((sum, item) => sum + item.duration, 0)
 
   const generateAIAgenda = () => {
-    const templates = AGENDA_TEMPLATES[meeting.meeting_type] || AGENDA_TEMPLATES['其他']
+    const templates = AGENDA_TEMPLATES[meeting.meeting_type as MeetingType] || AGENDA_TEMPLATES.other
     const items: AgendaItem[] = templates.map((title, i) => ({
       id: `agenda_ai_${Date.now()}_${i}`,
       title,
@@ -182,7 +187,7 @@ export default function AgendaPanel({ meeting }: AgendaPanelProps) {
               className="flex items-center gap-2 px-4 py-2 bg-primary/10 text-primary rounded-lg hover:bg-primary/20 transition-colors text-sm font-medium"
             >
               <Sparkles className="w-4 h-4" />
-              AI 推荐议程
+              按类型生成议程
             </button>
             <button
               onClick={() => setShowAddForm(!showAddForm)}
@@ -267,6 +272,7 @@ export default function AgendaPanel({ meeting }: AgendaPanelProps) {
               <div className="flex items-center gap-1">
                 <button
                   onClick={() => moveItem(item.id, 'up')}
+                  aria-label="上移"
                   disabled={index === 0}
                   className="p-1 text-slate-400 hover:text-slate-600 disabled:opacity-30 rounded"
                 >
@@ -274,6 +280,7 @@ export default function AgendaPanel({ meeting }: AgendaPanelProps) {
                 </button>
                 <button
                   onClick={() => moveItem(item.id, 'down')}
+                  aria-label="下移"
                   disabled={index === agendaItems.length - 1}
                   className="p-1 text-slate-400 hover:text-slate-600 disabled:opacity-30 rounded"
                 >
@@ -281,6 +288,7 @@ export default function AgendaPanel({ meeting }: AgendaPanelProps) {
                 </button>
                 <button
                   onClick={() => deleteItem(item.id)}
+                  aria-label="删除议程"
                   className="p-1 text-slate-400 hover:text-red-500 rounded"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -294,7 +302,7 @@ export default function AgendaPanel({ meeting }: AgendaPanelProps) {
           <div className="text-center py-12">
             <Clock className="w-12 h-12 text-slate-300 mx-auto mb-3" />
             <p className="text-slate-500">暂无议程项</p>
-            <p className="text-sm text-slate-400 mt-1">点击"添加议程"或"AI 推荐议程"开始创建</p>
+            <p className="text-sm text-slate-400 mt-1">点击"添加议程"或"按类型生成议程"开始创建</p>
           </div>
         )}
       </div>
