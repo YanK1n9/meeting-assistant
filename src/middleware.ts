@@ -9,10 +9,9 @@ export function middleware(req: NextRequest) {
   if (PUBLIC.some((re) => re.test(pathname))) return NextResponse.next()
   if (req.cookies.get('ma_session')?.value) return NextResponse.next()
   if (pathname.startsWith('/api/')) return NextResponse.json({ error: '请先登录' }, { status: 401 })
-  const url = req.nextUrl.clone()
-  url.pathname = '/login'
-  url.search = pathname === '/' ? '' : `?next=${encodeURIComponent(pathname + search)}`
-  return NextResponse.redirect(url)
+  // Relative Location: behind nginx, req.nextUrl's origin is the internal localhost:3000.
+  const target = pathname === '/' ? '/login' : `/login?next=${encodeURIComponent(pathname + search)}`
+  return new NextResponse(null, { status: 307, headers: { Location: target } })
 }
 
 export const config = {
