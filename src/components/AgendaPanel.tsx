@@ -57,6 +57,11 @@ export default function AgendaPanel({ meeting }: AgendaPanelProps) {
   const [newItemDescription, setNewItemDescription] = useState('')
   const [showAddForm, setShowAddForm] = useState(false)
 
+  const saveAgendaItems = (items: AgendaItem[]) => {
+    setAgendaItems(items)
+    kvSet(meetingKey.agenda(meeting.id), items)
+  }
+
   useEffect(() => {
     const templates = AGENDA_TEMPLATES[meeting.meeting_type as MeetingType] || AGENDA_TEMPLATES.other
     const saved = kvGet<AgendaItem[]>(meetingKey.agenda(meeting.id))
@@ -70,14 +75,12 @@ export default function AgendaPanel({ meeting }: AgendaPanelProps) {
         description: '',
         order: i,
       }))
-      setAgendaItems(items)
+      // Persist the template so statistics and other views see the agenda that is shown.
+      saveAgendaItems(items)
     }
   }, [meeting])
 
-  const saveAgenda = (items: AgendaItem[]) => {
-    setAgendaItems(items)
-    kvSet(meetingKey.agenda(meeting.id), items)
-  }
+  const saveAgenda = saveAgendaItems
 
   const handleDragStart = (id: string) => {
     setDraggedItem(id)
