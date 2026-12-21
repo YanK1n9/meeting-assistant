@@ -12,7 +12,6 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Badge } from "@/components/ui/badge"
 import { Calendar, Users, MapPin, Type } from "lucide-react"
 
 interface CreateMeetingDialogProps {
@@ -74,6 +73,7 @@ export default function CreateMeetingDialog({
       location,
       meeting_type,
     })
+    onClose()
   }
 
   return (
@@ -143,20 +143,21 @@ export default function CreateMeetingDialog({
 
           <div className="space-y-2">
             <Label>会议类型</Label>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2" role="group" aria-label="会议类型">
               {MEETING_TYPES.map((type) => (
-                <Badge
+                <button
                   key={type}
-                  variant={type === meeting_type ? "default" : "outline"}
-                  className={`cursor-pointer px-3 py-1.5 text-sm font-medium transition-all ${
-                    type === meeting_type
-                      ? "bg-primary text-white hover:bg-primary/90"
-                      : "hover:bg-slate-100"
-                  }`}
+                  type="button"
+                  aria-pressed={type === meeting_type}
                   onClick={() => setMeetingType(type)}
+                  className={`rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
+                    type === meeting_type
+                      ? "border-primary bg-primary text-white hover:bg-primary/90"
+                      : "border-slate-300 text-slate-700 hover:bg-slate-100"
+                  }`}
                 >
                   {MEETING_TYPE_LABELS[type]}
-                </Badge>
+                </button>
               ))}
             </div>
           </div>

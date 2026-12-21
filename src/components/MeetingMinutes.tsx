@@ -1,6 +1,8 @@
 'use client'
 
 import { useState } from 'react'
+import { kvSet } from '@/lib/kv'
+import { meetingKey } from '@/lib/storage'
 import { Meeting } from '@/lib/types'
 import type { GuardReport } from '@/lib/ai/guard'
 import GuardNotice from '@/components/GuardNotice'
@@ -17,6 +19,7 @@ interface ActionItem {
   assignee: string
   deadline: string
   priority: 'high' | 'medium' | 'low'
+  done?: boolean
 }
 
 interface Controversy {
@@ -55,26 +58,59 @@ const priorityLabels = {
 
 export default function MeetingMinutes({ minutes, meeting, onRegenerate }: MeetingMinutesProps) {
   const [isEditing, setIsEditing] = useState(false)
+  const [savedMinutes, setSavedMinutes] = useState(minutes)
   const [editedMinutes, setEditedMinutes] = useState(minutes)
   const [showExportMenu, setShowExportMenu] = useState(false)
+  const [copied, setCopied] = useState(false)
+
+  const persist = (next: MeetingMinutesData) => {
+    setSavedMinutes(next)
+    kvSet(meetingKey.minutes(meeting.id), next)
+  }
 
   const handleSave = () => {
-    localStorage.setItem(`minutes_${meeting.id}`, JSON.stringify(editedMinutes))
+    persist(editedMinutes)
     setIsEditing(false)
   }
+
+  const startEditing = () => {
+    setEditedMinutes(savedMinutes)
+    setIsEditing(true)
+  }
+
+  const toggleDone = (index: number) => {
+    const actionItems = savedMinutes.actionItems.map((a, i) => (i === index ? { ...a, done: !a.done } : a))
+    persist({ ...savedMinutes, actionItems })
+  }
+
+  const copyTodos = async () => {
+    const text = savedMinutes.actionItems
+      .map((a, i) => `${i + 1}. ${a.done ? '[已完成] ' : ''}${a.task}（负责人：${a.assignee}；截止：${a.deadline}；优先级：${priorityLabels[a.priority]}）`)
+      .join('\n')
+    try {
+      await navigator.clipboard.writeText(`${meeting.title} 待办事项\n${text}`)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      alert('复制失败，请检查浏览器剪贴板权限')
+    }
+  }
+
+  // Plain string formatting: new Date('YYYY-MM-DD') is UTC midnight and shows the previous day west of UTC.
+  const formatDeadline = (d: string) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? d.replace(/-/g, '/') : d || '未指定')
 
   const exportToMarkdown = () => {
     const md = `# ${meeting.title} - 会议纪要
 
-> 生成时间: ${new Date(minutes.generatedAt).toLocaleString('zh-CN')}
+> 生成时间: ${new Date(savedMinutes.generatedAt).toLocaleString('zh-CN')}
 
 ## 会议摘要
 
-${minutes.summary}
+${savedMinutes.summary}
 
 ## 讨论内容
 
-${minutes.discussions.map((d, i) => `### ${i + 1}. ${d.topic}
+${savedMinutes.discussions.map((d, i) => `### ${i + 1}. ${d.topic}
 
 **参与人:** ${d.participants.join(', ')}
 
@@ -83,17 +119,17 @@ ${d.content}
 
 ## 决议事项
 
-${minutes.decisions.map((d, i) => `${i + 1}. ${d}`).join('\n')}
+${savedMinutes.decisions.map((d, i) => `${i + 1}. ${d}`).join('\n')}
 
 ## 待办事项
 
 | 任务 | 负责人 | 截止日期 | 优先级 |
 |------|--------|----------|--------|
-${minutes.actionItems.map((a) => `| ${a.task} | ${a.assignee} | ${a.deadline} | ${priorityLabels[a.priority]} |`).join('\n')}
+${savedMinutes.actionItems.map((a) => `| ${a.task} | ${a.assignee} | ${a.deadline} | ${priorityLabels[a.priority]} |`).join('\n')}
 
 ## 争议问题
 
-${minutes.controversies.map((c, i) => `### ${i + 1}. ${c.issue}
+${savedMinutes.controversies.map((c, i) => `### ${i + 1}. ${c.issue}
 
 **状态:** ${c.status}
 
@@ -135,7 +171,7 @@ ${c.views.map((v, j) => `- 观点 ${j + 1}: ${v}`).join('\n')}
     updateField('controversies', updated)
   }
 
-  const displayMinutes = isEditing ? editedMinutes : minutes
+  const displayMinutes = isEditing ? editedMinutes : savedMinutes
 
   return (
     <div className="space-y-6">
@@ -183,7 +219,7 @@ ${c.views.map((v, j) => `- 观点 ${j + 1}: ${v}`).join('\n')}
               </button>
             ) : (
               <button
-                onClick={() => setIsEditing(true)}
+                onClick={startEditing}
                 className="flex items-center gap-2 px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 transition-colors text-sm font-medium"
               >
                 <Edit3 className="w-4 h-4" />
@@ -298,10 +334,24 @@ ${c.views.map((v, j) => `- 观点 ${j + 1}: ${v}`).join('\n')}
             <h3 className="text-sm font-semibold text-slate-900 mb-3 flex items-center gap-2">
               <Calendar className="w-4 h-4 text-primary" />
               待办事项
+              {!isEditing && displayMinutes.actionItems.length > 0 && (
+                <button onClick={copyTodos} className="ml-auto text-xs font-normal text-primary hover:underline">
+                  {copied ? '已复制' : '复制待办文本'}
+                </button>
+              )}
             </h3>
             <div className="space-y-2">
               {displayMinutes.actionItems.map((item, i) => (
                 <div key={i} className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg">
+                  {!isEditing && (
+                    <input
+                      type="checkbox"
+                      checked={!!item.done}
+                      onChange={() => toggleDone(i)}
+                      aria-label={`标记「${item.task}」为已完成`}
+                      className="h-4 w-4 accent-primary"
+                    />
+                  )}
                   <span className={`px-2 py-0.5 text-xs font-medium rounded-full border ${priorityColors[item.priority]}`}>
                     {priorityLabels[item.priority]}
                   </span>
@@ -322,20 +372,20 @@ ${c.views.map((v, j) => `- 观点 ${j + 1}: ${v}`).join('\n')}
                       />
                       <input
                         type="date"
-                        value={item.deadline}
+                        value={/^\d{4}-\d{2}-\d{2}$/.test(item.deadline) ? item.deadline : ''}
                         onChange={(e) => updateActionItem(i, 'deadline', e.target.value)}
                         className="px-3 py-1 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/50 text-sm"
                       />
                     </div>
                   ) : (
                     <>
-                      <span className="flex-1 text-slate-700">{item.task}</span>
+                      <span className={`flex-1 ${item.done ? 'text-slate-400 line-through' : 'text-slate-700'}`}>{item.task}</span>
                       <span className="flex items-center gap-1 text-sm text-slate-500">
                         <User className="w-3.5 h-3.5" />
                         {item.assignee}
                       </span>
                       <span className="text-sm text-slate-500">
-                        截止: {new Date(item.deadline).toLocaleDateString('zh-CN')}
+                        截止: {formatDeadline(item.deadline)}
                       </span>
                     </>
                   )}

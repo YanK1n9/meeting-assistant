@@ -1,6 +1,8 @@
 'use client'
 
 import { useState, useEffect, useRef } from 'react'
+import { kvGet, kvSet, kvRemove } from '@/lib/kv'
+import { meetingKey } from '@/lib/storage'
 import { Meeting } from '@/lib/types'
 import { Upload, FileText, Download, Trash2, Clock, Bell, File, Image, FileSpreadsheet } from 'lucide-react'
 
@@ -13,6 +15,9 @@ interface Material {
   version: number
   versions: { version: number; uploadedAt: string; size: string }[]
 }
+
+// Files are stored base64-encoded (≈1.33×) and the store caps one value at 8 MB.
+const MAX_FILE_BYTES = 6 * 1024 * 1024
 
 interface MaterialPanelProps {
   meeting: Meeting
@@ -49,22 +54,26 @@ export default function MaterialPanel({ meeting }: MaterialPanelProps) {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    const saved = localStorage.getItem(`materials_${meeting.id}`)
-    if (saved) {
-      setMaterials(JSON.parse(saved))
-    }
+    setMaterials(kvGet<Material[]>(meetingKey.materials(meeting.id)) ?? [])
   }, [meeting.id])
 
   const saveMaterials = (items: Material[]) => {
     setMaterials(items)
-    localStorage.setItem(`materials_${meeting.id}`, JSON.stringify(items))
+    kvSet(meetingKey.materials(meeting.id), items)
   }
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files
     if (!files || files.length === 0) return
 
+    const tooBig = Array.from(files).filter((f) => f.size > MAX_FILE_BYTES)
+    if (tooBig.length) {
+      alert(`单个文件不能超过 6 MB：${tooBig.map((f) => f.name).join('、')}`)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      return
+    }
     setUploading(true)
+    let current = materials
 
     for (const file of Array.from(files)) {
       await new Promise((resolve) => {
@@ -86,14 +95,14 @@ export default function MaterialPanel({ meeting }: MaterialPanelProps) {
             ],
           }
 
-          const updated = [...materials, material]
-          saveMaterials(updated)
+          current = [...current, material]
+          saveMaterials(current)
 
           const fileData = {
             ...material,
             data: reader.result,
           }
-          localStorage.setItem(`file_${material.id}`, JSON.stringify(fileData))
+          kvSet(meetingKey.file(material.id), fileData)
 
           resolve(null)
         }
@@ -123,15 +132,13 @@ export default function MaterialPanel({ meeting }: MaterialPanelProps) {
   const deleteMaterial = (id: string) => {
     const updated = materials.filter((m) => m.id !== id)
     saveMaterials(updated)
-    localStorage.removeItem(`file_${id}`)
+    kvRemove(meetingKey.file(id))
     setSelectedMaterial(null)
   }
 
   const downloadMaterial = (material: Material) => {
-    const saved = localStorage.getItem(`file_${material.id}`)
-    if (!saved) return
-
-    const fileData = JSON.parse(saved)
+    const fileData = kvGet<{ data: string }>(meetingKey.file(material.id))
+    if (!fileData) return
     const link = document.createElement('a')
     link.href = fileData.data
     link.download = material.name
@@ -145,6 +152,11 @@ export default function MaterialPanel({ meeting }: MaterialPanelProps) {
     if (!files || files.length === 0) return
 
     const file = files[0]
+    if (file.size > MAX_FILE_BYTES) {
+      alert('单个文件不能超过 6 MB')
+      e.target.value = ''
+      return
+    }
     const reader = new FileReader()
     reader.onload = () => {
       const updated = materials.map((m) => {
@@ -177,7 +189,7 @@ export default function MaterialPanel({ meeting }: MaterialPanelProps) {
           ...material,
           data: reader.result,
         }
-        localStorage.setItem(`file_${materialId}`, JSON.stringify(fileData))
+        kvSet(meetingKey.file(materialId), fileData)
 
         if ('Notification' in window && Notification.permission === 'granted') {
           new Notification('材料已更新', {
@@ -224,7 +236,7 @@ export default function MaterialPanel({ meeting }: MaterialPanelProps) {
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".pdf,.ppt,.pptx,.xls,.xlsx,.png,.jpg,.jpeg"
+              accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.md,.png,.jpg,.jpeg"
               onChange={handleFileUpload}
               className="hidden"
             />

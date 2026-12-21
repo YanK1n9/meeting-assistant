@@ -1,5 +1,6 @@
-import { Meeting, MeetingMinutes, SearchResult } from './types'
-import { getMeetings } from './storage'
+import { Meeting, MeetingMinutes, MeetingType, SearchResult, MEETING_TYPE_LABELS } from './types'
+import { getMeetings, saveMeetings, meetingKey } from './storage'
+import { kvGet } from './kv'
 
 export interface SearchFilters {
   meetingTypes?: string[]
@@ -24,7 +25,7 @@ export function searchMeetings(
     const highlights: { field: string; text: string }[] = []
 
     // 检查过滤器
-    if (filters?.meetingTypes?.length && !filters.meetingTypes.includes(meeting.meeting_type)) {
+    if (filters?.meetingTypes?.length && !filters.meetingTypes.includes(meeting.meeting_type ?? '')) {
       continue
     }
     if (filters?.attendees?.length && !meeting.attendees.some(a => filters.attendees?.includes(a))) {
@@ -34,7 +35,7 @@ export function searchMeetings(
       continue
     }
     if (filters?.dateRange) {
-      const meetingDate = new Date(meeting.scheduled_at)
+      const meetingDate = new Date(meeting.scheduled_at ?? '')
       const startDate = new Date(filters.dateRange.start)
       const endDate = new Date(filters.dateRange.end)
       if (meetingDate < startDate || meetingDate > endDate) {
@@ -68,7 +69,8 @@ export function searchMeetings(
     }
 
     // 搜索会议类型
-    if (meeting.meeting_type.toLowerCase().includes(normalizedQuery)) {
+    const typeLabel = MEETING_TYPE_LABELS[meeting.meeting_type as MeetingType] ?? meeting.meeting_type ?? ''
+    if (typeLabel.toLowerCase().includes(normalizedQuery)) {
       relevance += 5
       matchedFields.push('type')
     }
@@ -90,11 +92,9 @@ export function searchMeetings(
     }
 
     // 搜索会议纪要
-    const minutesData = localStorage.getItem(`minutes_${meeting.id}`)
-    let minutes: MeetingMinutes | undefined
-    if (minutesData) {
+    let minutes: MeetingMinutes | undefined = kvGet<MeetingMinutes>(meetingKey.minutes(meeting.id)) ?? undefined
+    if (minutes) {
       try {
-        minutes = JSON.parse(minutesData)
         
         // 搜索摘要
         if (minutes.summary?.toLowerCase().includes(normalizedQuery)) {
@@ -233,7 +233,7 @@ function calculateNaturalLanguageScore(
   // 时间词匹配
   const timeWords = extractTimeWords(query)
   if (timeWords.length > 0) {
-    const meetingDate = new Date(meeting.scheduled_at)
+    const meetingDate = new Date(meeting.scheduled_at ?? '')
     const now = new Date()
     for (const timeWord of timeWords) {
       if (timeWord === '最近' || timeWord === '上次') {
@@ -301,7 +301,7 @@ export function addTagToMeeting(meetingId: string, tag: string): void {
     if (!meeting.tags) meeting.tags = []
     if (!meeting.tags.includes(tag)) {
       meeting.tags.push(tag)
-      localStorage.setItem('meeting_assistant_data', JSON.stringify(meetings))
+      saveMeetings(meetings)
     }
   }
 }
@@ -311,6 +311,6 @@ export function removeTagFromMeeting(meetingId: string, tag: string): void {
   const meeting = meetings.find(m => m.id === meetingId)
   if (meeting && meeting.tags) {
     meeting.tags = meeting.tags.filter(t => t !== tag)
-    localStorage.setItem('meeting_assistant_data', JSON.stringify(meetings))
+    saveMeetings(meetings)
   }
 }

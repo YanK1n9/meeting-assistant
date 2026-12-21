@@ -7,6 +7,7 @@ import MeetingCard from '@/components/MeetingCard'
 import CreateMeetingDialog from '@/components/CreateMeetingDialog'
 import { Plus, Video, Calendar, ArrowRight, LayoutDashboard, Search, Settings, Loader2 } from 'lucide-react'
 import Link from 'next/link'
+import Navbar from '@/components/Navbar'
 
 export default function HomePage() {
   const { meetings, loading, addMeeting, updateMeeting } = useMeetings()
@@ -45,41 +46,12 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-slate-100">
-      <nav className="bg-white/80 backdrop-blur-lg border-b border-slate-200 sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
-              <Video className="w-5 h-5 text-white" />
-            </div>
-            <span className="text-lg font-bold text-slate-900">视频会议助手</span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Link href="/search" className="flex items-center gap-2 px-3 py-2 text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors">
-              <Search className="w-4 h-4" />
-              搜索纪要
-            </Link>
-            <Link href="/meetings" className="flex items-center gap-2 px-3 py-2 text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors">
-              <LayoutDashboard className="w-4 h-4" />
-              全部会议
-            </Link>
-            <Link href="/settings" className="flex items-center gap-2 px-3 py-2 text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors">
-              <Settings className="w-4 h-4" />
-              设置
-            </Link>
-            <button
-              onClick={() => {
-                setEditingMeeting(null)
-                setDialogOpen(true)
-              }}
-              className="flex items-center gap-1.5 px-3 py-2 bg-primary text-white text-sm rounded-lg hover:bg-primary/90 transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-              创建会议
-            </button>
-          </div>
-        </div>
-      </nav>
+      <Navbar
+        onCreate={() => {
+          setEditingMeeting(null)
+          setDialogOpen(true)
+        }}
+      />
 
       <div className="max-w-7xl mx-auto px-6 py-8">
         <div className="mb-10">

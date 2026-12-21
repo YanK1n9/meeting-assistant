@@ -67,7 +67,7 @@ export default function MeetingCardManage({ meeting, onEdit, onDelete }: Meeting
                 <Pencil className="w-4 h-4" />
               </button>
               <button
-                onClick={() => onDelete(meeting.id)}
+                onClick={() => { if (window.confirm(`删除「${meeting.title}」？议程、材料和纪要会一并删除，无法恢复。`)) onDelete(meeting.id) }}
                 className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
                 title="删除"
               >

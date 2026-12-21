@@ -1,12 +1,20 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useMemo } from 'react'
 import { Meeting, MeetingType, MEETING_TYPE_COLORS, MEETING_TYPE_LABELS } from '@/lib/types'
-import { getMeetings } from '@/lib/supabase'
+import { getMeetings, meetingKey } from '@/lib/storage'
+import { kvGet } from '@/lib/kv'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { BarChart, CheckCircle, Clock, Calendar, Users, TrendingUp, Timer } from 'lucide-react'
+
+// Planned length: explicit duration, else the sum of the meeting's agenda items, else 0.
+function durationMin(m: Meeting): number {
+  if (m.duration_min) return m.duration_min
+  const agenda = kvGet<{ duration?: number }[]>(meetingKey.agenda(m.id)) || []
+  return agenda.reduce((sum, a) => sum + (Number(a.duration) || 0), 0)
+}
 
 interface MonthlyStats {
   month: string
@@ -23,23 +31,10 @@ interface TypeStats {
 }
 
 export default function StatisticsPanel() {
-  const [meetings, setMeetings] = useState<Meeting[]>([])
-  const [loading, setLoading] = useState(true)
+  const [meetings] = useState<Meeting[]>(() => getMeetings())
+  const loading = false
   const [timeRange, setTimeRange] = useState<'week' | 'month' | 'quarter' | 'year'>('month')
 
-  useEffect(() => {
-    async function load() {
-      try {
-        const data = await getMeetings()
-        setMeetings(data || [])
-      } catch (err) {
-        console.error('加载会议数据失败:', err)
-      } finally {
-        setLoading(false)
-      }
-    }
-    load()
-  }, [])
 
   const stats = useMemo(() => {
     const now = new Date()
@@ -63,22 +58,15 @@ export default function StatisticsPanel() {
     const filteredMeetings = meetings.filter(m => m.scheduled_at && new Date(m.scheduled_at) >= startDate)
 
     const totalMeetings = filteredMeetings.length
-    const totalDuration = filteredMeetings.reduce((sum, m) => sum + (m.duration_min || 90), 0) / 60
+    const totalDuration = filteredMeetings.reduce((sum, m) => sum + durationMin(m), 0) / 60
 
     let totalActions = 0
     let completedActions = 0
 
     for (const meeting of filteredMeetings) {
-      const actionItemsData = localStorage.getItem(`action_items_${meeting.id}`)
-      if (actionItemsData) {
-        try {
-          const actionItems = JSON.parse(actionItemsData)
-          totalActions += actionItems.length
-          completedActions += actionItems.filter((a: any) => a.status === 'completed').length
-        } catch {
-          // ignore
-        }
-      }
+      const actionItems = kvGet<{ actionItems?: { done?: boolean }[] }>(meetingKey.minutes(meeting.id))?.actionItems ?? []
+      totalActions += actionItems.length
+      completedActions += actionItems.filter((a) => a.done).length
     }
 
     const completionRate = totalActions > 0 ? Math.round((completedActions / totalActions) * 100) : 0
@@ -118,18 +106,11 @@ export default function StatisticsPanel() {
       }
 
       monthlyData[monthKey].count += 1
-      monthlyData[monthKey].totalDuration += (meeting.duration_min || 90) / 60
+      monthlyData[monthKey].totalDuration += durationMin(meeting) / 60
 
-      const actionItemsData = localStorage.getItem(`action_items_${meeting.id}`)
-      if (actionItemsData) {
-        try {
-          const actionItems = JSON.parse(actionItemsData)
-          monthlyData[monthKey].totalActions += actionItems.length
-          monthlyData[monthKey].completedActions += actionItems.filter((a: any) => a.status === 'completed').length
-        } catch {
-          // ignore
-        }
-      }
+      const monthItems = kvGet<{ actionItems?: { done?: boolean }[] }>(meetingKey.minutes(meeting.id))?.actionItems ?? []
+      monthlyData[monthKey].totalActions += monthItems.length
+      monthlyData[monthKey].completedActions += monthItems.filter((a) => a.done).length
     }
 
     const monthlyTrend = Object.values(monthlyData).sort((a, b) => a.month.localeCompare(b.month))
@@ -220,7 +201,7 @@ export default function StatisticsPanel() {
               <div className="w-10 h-10 bg-green-50 rounded-lg flex items-center justify-center">
                 <Timer className="w-5 h-5 text-green-600" />
               </div>
-              <span className="text-sm text-slate-500">总时长</span>
+              <span className="text-sm text-slate-500" title="按议程时长合计">总时长</span>
             </div>
             <p className="text-2xl font-bold text-slate-900">{stats.totalDuration.toFixed(1)}</p>
             <p className="text-xs text-slate-400 mt-1">小时</p>

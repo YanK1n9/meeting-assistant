@@ -51,3 +51,5 @@ audit_key.json
 eval/real-meetings/**/*.csv
 eval/real-meetings/**/*.jsonl
 eval/real-meetings/data/
+.claude/
+data/

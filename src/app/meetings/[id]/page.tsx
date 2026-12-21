@@ -1,64 +1,29 @@
 'use client'
 
-import { useParams } from 'next/navigation'
-import { useState, useEffect } from 'react'
+import { useParams, useSearchParams } from 'next/navigation'
+import { Suspense, useState } from 'react'
 import { Meeting } from '@/lib/types'
-import { getMeetingById } from '@/lib/supabase'
-import { Video, ArrowLeft, Calendar, Users, ExternalLink, FileText, Loader2 } from 'lucide-react'
+import { getMeetingById } from '@/lib/storage'
+import { Video, ArrowLeft, Calendar, Users, ExternalLink } from 'lucide-react'
 import Link from 'next/link'
-import PreMeetingPanel from '@/components/PreMeetingPanel'
-import PostMeetingPanel from '@/components/PostMeetingPanel'
+import AgendaPanel from '@/components/AgendaPanel'
+import MaterialPanel from '@/components/MaterialPanel'
+import MinutesWorkspace from '@/components/MinutesWorkspace'
 
-export default function MeetingDetailPage() {
+function MeetingDetail() {
   const params = useParams()
-  const [meeting, setMeeting] = useState<Meeting | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<'pre' | 'post'>('pre')
+  const searchParams = useSearchParams()
+  const meeting = getMeetingById(params.id as string)
+  const [activeTab, setActiveTab] = useState<'pre' | 'post'>(searchParams.get('tab') === 'post' ? 'post' : 'pre')
 
-  useEffect(() => {
-    async function loadMeeting() {
-      try {
-        setLoading(true)
-        setError(null)
-        const data = await getMeetingById(params.id as string)
-        if (data) {
-          setMeeting(data)
-        } else {
-          setError('会议未找到')
-        }
-      } catch (err: any) {
-        console.error('加载会议详情失败:', err)
-        setError(err.message || '加载会议详情失败')
-      } finally {
-        setLoading(false)
-      }
-    }
-
-    if (params.id) {
-      loadMeeting()
-    }
-  }, [params.id])
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-center">
-          <Loader2 className="w-8 h-8 text-primary animate-spin mx-auto mb-4" />
-          <p className="text-slate-500">加载中...</p>
-        </div>
-      </div>
-    )
-  }
-
-  if (error || !meeting) {
+  if (!meeting) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <div className="text-center">
           <div className="w-16 h-16 bg-slate-200 rounded-full flex items-center justify-center mx-auto mb-4">
             <Video className="w-8 h-8 text-slate-400" />
           </div>
-          <h2 className="text-xl font-semibold text-slate-900 mb-2">{error || '会议未找到'}</h2>
+          <h2 className="text-xl font-semibold text-slate-900 mb-2">会议未找到</h2>
           <p className="text-slate-500 mb-6">该会议可能已被删除或不存在</p>
           <Link
             href="/meetings"
@@ -93,6 +58,7 @@ export default function MeetingDetailPage() {
           <div className="flex items-center gap-4">
             <Link
               href="/meetings"
+              aria-label="返回会议列表"
               className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
             >
               <ArrowLeft className="w-5 h-5" />
@@ -167,9 +133,22 @@ export default function MeetingDetailPage() {
           </button>
         </div>
 
-        {activeTab === 'pre' && <PreMeetingPanel meeting={meeting} />}
-        {activeTab === 'post' && <PostMeetingPanel meeting={meeting} />}
+        {activeTab === 'pre' && (
+          <div className="grid gap-6 xl:grid-cols-2">
+            <AgendaPanel meeting={meeting} />
+            <MaterialPanel meeting={meeting} />
+          </div>
+        )}
+        {activeTab === 'post' && <MinutesWorkspace meeting={meeting} />}
       </div>
     </div>
+  )
+}
+
+export default function MeetingDetailPage() {
+  return (
+    <Suspense>
+      <MeetingDetail />
+    </Suspense>
   )
 }
