@@ -76,6 +76,31 @@ class Speakers(unittest.TestCase):
             self.assertEqual(core.load_schedule(p, ["甲", "乙"], shared=False), {"甲": [(20, 30)], "乙": [(40, 50)]})
             self.assertEqual(core.load_schedule(p, ["甲", "乙"])["甲"], [(0, 10), (20, 30)])
 
+    def test_follow_labels(self):
+        seg = lambda i, spk, lo, hi: {"id": i, "spk": spk, "start": lo, "end": hi, "text": ""}
+        s = [seg(0, "乙", 0, 10), seg(1, "乙", 10, 20), seg(2, "甲", 20, 30), seg(3, "丙", 30, 40), seg(4, "甲", 40, 43),
+             seg(5, "乙", 43, 60), seg(6, "乙", 60, 70)]
+        core.follow_labels(s, {"甲": [(0, 10), (10, 40)], "乙": [(10, 40)], core.DISCUSSION: [(60, 70)]})
+        self.assertEqual([x["spk"] for x in s], ["甲", "乙", "甲", core.NOISE, core.NOISE, "乙", core.NOISE])
+
+    def test_align_other_transcript(self):
+        ours = [{"spk": "甲", "start": 0, "end": 4, "text": "今天讲联帮学习"}, {"spk": "乙", "start": 5, "end": 8, "text": "好的谢谢"},
+                {"spk": "甲", "start": 20, "end": 24, "text": "下面看结果"}]
+        ps = core.parse_other_text("[00:00] 发言人1: 今天讲联邦学习，好的谢谢。\n\n[00:20] 发言人2: 下面看结果。\n")
+        got = core.align_text(ps, ours, 25)
+        self.assertEqual([(g["spk"], g["text"]) for g in got], [("甲", "今天讲联邦学习，"), ("乙", "好的谢谢。"), ("甲", "下面看结果。")])
+        self.assertTrue(got[0]["end"] <= 4 and 5 <= got[1]["start"] and got[1]["end"] <= 8 and got[2]["start"] >= 20)
+
+    def test_second_transcript_supports_corrections(self):
+        s = [{"id": 0, "start": 0, "text": "讲知识徒谱的数据"}, {"id": 1, "start": 5, "text": "讲知识徒谱的数据"}]
+        ok, bad = core.apply_corrections(s, [{"id": 0, "wrong": "知识徒谱", "right": "知识图谱"}, {"id": 1, "wrong": "知识徒谱", "right": "知识图谱"}],
+                                         [], heard={0: "我们讲知识图谱的数据", 1: "没有"})
+        self.assertEqual((len(ok), len(bad), s[0]["text"]), (1, 1, "讲知识图谱的数据"))
+        s = [{"id": 0, "start": 0, "text": "建知识库"}, {"id": 1, "start": 5, "text": "联帮学习患者"}]
+        ok, bad = core.apply_corrections(s, [{"id": 0, "wrong": "知识库", "right": "知识图谱"}, {"id": 1, "wrong": "联帮学习", "right": "联邦学习"}],
+                                         [Term("知识图谱"), Term("联邦学习")], heard={0: "建知识库", 1: "联帮学习患者"})
+        self.assertEqual([c["right"] for c in ok], ["联邦学习"])
+
     def test_two_voices(self):
         near, away = [1.0, 0.1, 0.0], [-0.2, 0.0, 1.0]
         v = [near, away, [0.9, 0.3, 0.1], near, [-0.3, 0.3, 0.9]]

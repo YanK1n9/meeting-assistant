@@ -1,6 +1,7 @@
 """Pure logic for speaker naming, term correction and scoring. Needs only pypinyin besides the standard library."""
 from __future__ import annotations
 
+import bisect
 import csv
 import difflib
 import math
@@ -11,6 +12,7 @@ from pathlib import Path
 from pypinyin import lazy_pinyin
 
 PENDING = "待确认"
+DISCUSSION = "讨论"  # scattered talk nobody needs attributed; a person can also write this in schedule.csv
 NOISE = "-1"  # sentences the clustering could not place; never named as a group
 
 
@@ -78,8 +80,11 @@ def apply_aliases(segments: list[dict], terms: list[Term]) -> list[dict]:
 
 
 def apply_corrections(segments: list[dict], proposals: list[dict], terms: list[Term],
-                      min_sound: float = 0.6) -> tuple[list[dict], list[dict]]:
-    """Apply model-proposed corrections that pass every check; return (applied, rejected with reason)."""
+                      min_sound: float = 0.6, heard: dict[int, str] | None = None) -> tuple[list[dict], list[dict]]:
+    """Apply model-proposed corrections that pass every check; return (applied, rejected with reason).
+
+    `heard` is what a second transcript says around each segment; words found there may be used besides the lexicon.
+    """
     lexicon = {t.term for t in terms}
     by_id = {s["id"]: s for s in segments}
     applied, rejected = [], []
@@ -89,7 +94,7 @@ def apply_corrections(segments: list[dict], proposals: list[dict], terms: list[T
         seg = by_id.get(sid) if isinstance(sid, int) else None
         if seg is None or not isinstance(wrong, str) or not isinstance(right, str) or not wrong.strip():
             reason = "malformed"
-        elif right not in lexicon:
+        elif right not in lexicon and not (heard and 2 <= len(right) <= 20 and right in heard.get(sid, "")):
             reason = "not in lexicon"
         elif wrong == right or wrong in lexicon:
             reason = "already a term"
@@ -99,6 +104,8 @@ def apply_corrections(segments: list[dict], proposals: list[dict], terms: list[T
             reason = "would add words"  # e.g. 学习 → 联邦学习
         elif sound_similarity(wrong, right) < min_sound:
             reason = "does not sound alike"
+        elif heard and wrong in heard.get(sid, "") and sound_similarity(wrong, right) < 0.9:
+            reason = "both transcripts agree"  # e.g. 知识库 → 知识图谱; 联帮学习 → 联邦学习 sounds the same and passes
         else:
             seg["text"] = seg["text"].replace(wrong, right)
             applied.append({"id": sid, "start": seg["start"], "wrong": wrong, "right": right, "by": "llm"})
@@ -172,7 +179,7 @@ def load_schedule(path: Path, attendees: list[str], shared: bool = True) -> dict
                 lo, hi = parse_clock(r["start"]), parse_clock(r["end"])
             except (KeyError, ValueError, AttributeError):
                 raise SystemExit(f"{path.name} line {i}: times look like 1:02:03 or 62:03")
-            unknown = [n for n in names if n not in attendees]
+            unknown = [n for n in names if n not in attendees and n != DISCUSSION]
             if unknown or hi <= lo:
                 raise SystemExit(f"{path.name} line {i}: " + ("end is not after start" if hi <= lo else f"{unknown[0]} is not in the attendee list"))
             if shared or len(names) == 1:
@@ -237,6 +244,80 @@ def main_voice(vectors: list[list[float]], weights: list[float], keep: float = 0
             return []
         centre = weighted_mean([vectors[i] for i in idx], [weights[i] for i in idx])
     return idx
+
+
+def follow_labels(segments: list[dict], labels: dict[str, list[tuple[float, float]]], shortest: float = 8) -> None:
+    """A person's labels decide. Outside them the voice result stays only for turns of `shortest` seconds or more."""
+    inside = [{n for n, spans in labels.items() for lo, hi in spans if lo <= (s["start"] + s["end"]) / 2 < hi} for s in segments]
+    i = 0
+    while i < len(segments):
+        j = i
+        while j < len(segments) and segments[j]["spk"] == segments[i]["spk"]:
+            j += 1
+        short = segments[j - 1]["end"] - segments[i]["start"] < shortest
+        for k in range(i, j):
+            named = inside[k]
+            if len(named) == 1:
+                name = next(iter(named))
+                segments[k]["spk"] = NOISE if name == DISCUSSION else name
+            elif (named and segments[k]["spk"] not in named) or (not named and short):
+                segments[k]["spk"] = NOISE
+        i = j
+
+
+def parse_other_text(text: str, offset: float = 0.0) -> list[dict]:
+    """Paragraphs of another tool's transcript: '[12:34] 发言人1: …' or '[1:02:03] …'."""
+    out = []
+    for m in re.finditer(r"^\[(\d+(?::\d+)+)\]\s*(?:[^:：\n]{1,20}[:：])?\s*(.*(?:\n(?!\[\d+:).*)*)", text, re.M):
+        body = re.sub(r"\s*\n\s*", "", m.group(2)).strip()
+        if body:
+            out.append({"start": parse_clock(m.group(1)) + offset, "text": body})
+    return out
+
+
+def align_text(paragraphs: list[dict], segments: list[dict], end: float, slack: float = 8) -> list[dict]:
+    """Give another transcript's clauses the times and speakers of our own segments, by matching characters."""
+    ours = []  # (character, time, speaker)
+    for s in segments:
+        t = re.sub(r"[\W_]+", "", s["text"].lower())
+        ours += [(c, s["start"] + (k + 0.5) / len(t) * (s["end"] - s["start"]), s["spk"]) for k, c in enumerate(t)]
+    times = [o[1] for o in ours]
+    out: list[dict] = []
+    for i, p in enumerate(paragraphs):
+        lo, hi = p["start"], paragraphs[i + 1]["start"] if i + 1 < len(paragraphs) else end
+        a, b = bisect.bisect_left(times, lo - slack), bisect.bisect_right(times, hi + slack)
+        spoken = [k for k, c in enumerate(p["text"]) if re.match(r"[^\W_]", c)]
+        match = difflib.SequenceMatcher(None, [p["text"][k].lower() for k in spoken], [o[0] for o in ours[a:b]], autojunk=False)
+        known = {x + n: a + y + n for x, y, size in match.get_matching_blocks() for n in range(size)}
+        # Unmatched characters lie between their matched neighbours.
+        points = [(-1, lo), *((x, ours[y][1]) for x, y in sorted(known.items())), (len(spoken), max(hi, lo))]
+        when, q = [], 0
+        for x in range(len(spoken)):
+            while points[q + 1][0] < x:
+                q += 1
+            (x0, t0), (x1, t1) = points[q], points[q + 1]
+            when.append(t0 + (t1 - t0) * (x - x0) / (x1 - x0))
+        n = 0
+        for clause in re.findall(r"[^，。？！；,?!;]+[，。？！；,?!;]*|[，。？！；,?!;]+", p["text"]):
+            size = sum(bool(re.match(r"[^\W_]", c)) for c in clause)
+            if not size:
+                if out:
+                    out[-1]["text"] += clause
+                continue
+            votes: dict[str, int] = {}
+            for x in range(n, n + size):
+                if x in known:
+                    votes[ours[known[x]][2]] = votes.get(ours[known[x]][2], 0) + 1
+            t0, t1 = when[n], when[n + size - 1]
+            if votes:
+                spk = max(votes, key=votes.get)
+            else:
+                near = min(bisect.bisect_left(times, (t0 + t1) / 2), len(ours) - 1)
+                spk = ours[near][2] if ours else NOISE
+            out.append({"id": len(out), "start": round(t0, 2), "end": round(max(t1, t0 + 0.1), 2), "spk": spk,
+                        "text": clause, "matched": round(sum(votes.values()) / size, 2)})
+            n += size
+    return out
 
 
 def two_voices(vectors: list[list[float]], weights: list[float], rounds: int = 20) -> tuple[list[int], list[int]]:
