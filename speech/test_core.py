@@ -58,6 +58,22 @@ class Speakers(unittest.TestCase):
         self.assertEqual([x["spk"] for x in s], ["1", "-1", "-1", "0"])
         self.assertIsNone(core.identify(clusters, {"甲": [1.0, 0.0]}, ["甲"], 0.5, 0.1)["-1"]["name"])
 
+    def test_report_blocks(self):
+        # Three reports by different voices, the middle one short, with mixed chatter between them.
+        rows = []
+        def say(axes, lo, hi):
+            for k, t in enumerate(range(lo, hi, 5)):
+                v = [0.3] * 6
+                v[axes[k % len(axes)]] += 1
+                rows.append((float(t), v))
+        say([0], 0, 300)
+        say([3, 4, 5, 1], 300, 600)
+        say([1], 600, 720)
+        say([5, 3, 4, 0], 720, 1020)
+        say([2], 1020, 1320)
+        got = core.report_blocks([t for t, _ in rows], [v for _, v in rows], [5.0] * len(rows), 3)
+        self.assertEqual(got, [(0, 300), (600, 720), (1020, 1320)])
+
     def test_assign_sentences(self):
         a, b, x = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]
         s = [seg(0, 0, 5, "0", ""), seg(1, 5, 5.7, "0", ""), seg(2, 6, 11, "0", ""), seg(3, 11, 16, "0", ""), seg(4, 16, 21, "0", "")]

@@ -52,7 +52,9 @@ Automatic clustering merges similar voices when there are many speakers, and a m
 
 ```bash
 python run.py transcribe m1
-# write meetings/m1/schedule.csv: name,start,end  (e.g. 张三,0:05:10,0:09:40; several rows per name allowed)
+python run.py blocks m1              # proposes schedule.csv: single-speaker stretches with times, a voice hint and the opening words
+# fill in the names from the known report order ("report_order" in meta.json); leave non-reports blank
+# or write meetings/m1/schedule.csv: name,start,end  (e.g. 张三,0:05:10,0:09:40; several rows per name allowed)
 python run.py enroll-meeting m1      # clips from each stretch; other people's interjections are dropped
 python run.py enroll
 python run.py assign m1              # names every sentence by voice → out/hot+sentence.json
@@ -76,6 +78,7 @@ Voiceprints cut from a meeting make its own scores optimistic. Measure on a **di
 ## Known limits
 
 - Default thresholds are starting points. Set them on development meetings, never on the test meetings; the same applies to the term list and enrollment clips.
+- Voiceprints carry over badly between recordings made with different microphones or seating: in one test nearly every sentence stayed 待确认. Use `blocks` and `enroll-meeting` on each new recording; `assign` prefers clips from the same recording. `blocks` was developed on one meeting, so check its stretches by ear.
 - With one far-field microphone, different people score 0.4–0.7 against each other, so `assign` defaults to 0.6: at 0.4, people without a voiceprint are nearly always given someone else's name.
 - Diarization assigns one speaker at a time, so overlapping speech is always partly missed.
 - References corrected from a draft lean towards that draft. Correct against the audio, and keep the excerpt the same for every system compared.

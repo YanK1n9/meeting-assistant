@@ -70,6 +70,10 @@ def write_json(p: Path, obj) -> None:
     print("wrote", p.name)
 
 
+def clock(t: float) -> str:
+    return f"{int(t) // 3600:d}:{int(t) // 60 % 60:02d}:{int(t) % 60:02d}"
+
+
 class Meeting:
     def __init__(self, data: Path, name: str):
         self.dir = data / "meetings" / name
@@ -172,7 +176,6 @@ def cmd_speakers(data: Path, a) -> None:
     out = m.dir / "speakers.csv"
     if out.exists() and not a.force:
         raise SystemExit(f"{out} exists; pass --force to overwrite the names in it")
-    clock = lambda t: f"{int(t) // 3600:d}:{int(t) // 60 % 60:02d}:{int(t) % 60:02d}"
     rows = []
     for spk, sec in doc["seconds"].items():
         if spk == core.NOISE:
@@ -222,6 +225,37 @@ def cmd_name(data: Path, a) -> None:
     print("run enroll to rebuild the voiceprints")
 
 
+def cmd_blocks(data: Path, a) -> None:
+    """Propose who-reported-when rows for schedule.csv; a person fills in the names from the known report order."""
+    import numpy as np
+    m = Meeting(data, a.meeting)
+    out = m.dir / "schedule.csv"
+    if out.exists() and not a.force:
+        raise SystemExit(f"{out} exists; pass --force to overwrite the names in it")
+    order = m.meta.get("report_order") or m.attendees
+    audio, segs = load_audio(m.audio()), read_json(m.variant(a.input))["segments"]
+    segs = [s for s in segs if s["end"] - s["start"] >= 1]
+    vectors = embed(auto_model("cam++"), [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in segs])
+    # Too many rows is safe (leave the name blank); a missing report is not.
+    blocks = core.report_blocks([s["start"] for s in segs], vectors, [min(s["end"] - s["start"], 10) for s in segs],
+                                a.count or -(-3 * len(order) // 2))
+    unit = lambda v: v / np.linalg.norm(v, axis=-1, keepdims=True)
+    e = unit(np.array(vectors))
+    prints = {n: v for n, v in read_json(data / "voiceprints.json", {}).items() if n in m.attendees}
+    known = unit(np.array(list(prints.values()))) if prints else None
+    with out.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["name", "start", "end", "sounds_like", "opening"])
+        for lo, hi in blocks:
+            idx = [i for i, s in enumerate(segs) if lo <= s["start"] < hi]
+            hint = ""
+            if len(prints) > 2:  # compare after removing each side's average, which is mostly room and microphone
+                near = unit(known - known.mean(0)) @ unit(e[idx].mean(0) - e.mean(0))
+                hint = " / ".join(f"{list(prints)[j]} {near[j]:.2f}" for j in np.argsort(-near)[:2])
+            w.writerow(["", clock(lo), clock(hi), hint, "".join(segs[i]["text"] for i in idx[:8])[:80]])
+    print(f"{len(blocks)} stretches → {out}\nreport order: {'、'.join(order)}\nfill in name; leave blank what is not a report")
+
+
 def cmd_enroll_meeting(data: Path, a) -> None:
     """Cut voiceprint clips out of the meeting itself, from schedule.csv (who reported when)."""
     import numpy as np
@@ -262,15 +296,21 @@ def cmd_enroll_meeting(data: Path, a) -> None:
 def cmd_assign(data: Path, a) -> None:
     """Name each sentence from its own voice, ignoring the automatic clusters. Best for many known speakers."""
     m = Meeting(data, a.meeting)
-    doc, prints = read_json(m.variant(a.input)), read_json(data / "voiceprints.json")
+    doc, prints = read_json(m.variant(a.input)), read_json(data / "voiceprints.json", {})
     prints = {n: v for n, v in prints.items() if n in m.attendees}
+    sv, members = auto_model("cam++"), read_json(data / "members.json")
+    # Clips from this very recording beat averages over other rooms and microphones.
+    for n in m.attendees:
+        own = data / "enroll" / n / f"from-{a.meeting}.wav"
+        if own.exists() and members.get(n, {}).get("voiceprint_consent") is True:
+            prints[n] = embed(sv, [load_audio(own)])[0]
     if not prints:
         raise SystemExit("no attendee has a voiceprint; run enroll first")
     for n in set(m.attendees) - prints.keys():
         print(f"no voiceprint for attendee {n}")
     segs, audio = doc["segments"], load_audio(m.audio())
     long = [s for s in segs if s["end"] - s["start"] >= 0.6]
-    vectors = embed(auto_model("cam++"), [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in long])
+    vectors = embed(sv, [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in long])
     core.assign_sentences(segs, dict(zip((s["id"] for s in long), vectors)), prints, a.threshold, a.switch)
     used = sorted({s["spk"] for s in segs})
     doc["clusters"] = {k: prints.get(k, []) for k in used}
@@ -475,6 +515,9 @@ def main() -> None:
     s.add_argument("--force", action="store_true")
     s = add("name", cmd_name, inp="hot")
     s.add_argument("--save-voices", action="store_true", help="save clips to enroll/ for members who agreed")
+    s = add("blocks", cmd_blocks, inp="hot")
+    s.add_argument("--count", type=int, help="stretches to propose; default 1.5 per person in report_order")
+    s.add_argument("--force", action="store_true")
     s = add("enroll-meeting", cmd_enroll_meeting, inp="hot")
     s.add_argument("--keep", type=float, default=0.65, help="drop sentences less similar than this to the main voice")
     s = add("assign", cmd_assign, inp="hot")

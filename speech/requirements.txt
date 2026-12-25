@@ -1,4 +1,5 @@
 pypinyin
+numpy
 funasr==1.4.30
 modelscope==1.40.3
 imageio-ffmpeg

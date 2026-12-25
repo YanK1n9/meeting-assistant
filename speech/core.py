@@ -181,6 +181,49 @@ def main_voice(vectors: list[list[float]], weights: list[float], keep: float = 0
     return idx
 
 
+def report_blocks(starts: list[float], vectors: list[list[float]], weights: list[float], count: int,
+                  floor: float = 0.3, power: float = 0.5, shortest: float = 40, window: float = 15) -> list[tuple[float, float]]:
+    """The `count` non-overlapping stretches (seconds, in time order) that sound most like one person each.
+
+    Exact search over all splits. A stretch scores by how alike its sentences are after removing the meeting's
+    average voice, and by its length to `power`, so a two-minute report can still beat ten minutes of chatter.
+    """
+    import numpy as np
+    w = np.asarray(weights, float)[:, None]
+    unit = lambda m: m / np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-9)
+    e = unit(np.asarray(vectors, float))
+    x = unit(e - (e * w).sum(0) / w.sum()) * w
+    slot = np.floor(np.asarray(starts) / window).astype(int)
+    slots = np.unique(slot)
+    y = np.array([x[slot == s].sum(0) for s in slots])
+    t = len(slots)
+    p = np.zeros((t + 1, t + 1))
+    p[1:, 1:] = (y @ y.T).cumsum(0).cumsum(1)
+    d = np.diag(p)
+    length = np.sqrt(np.maximum(d[None, :] + d[:, None] - p - p.T, 0))  # |sum of vectors i..j|
+    cum = np.r_[0, np.array([w[slot == s].sum() for s in slots]).cumsum()]
+    secs = cum[None, :] - cum[:, None]
+    ok = secs >= shortest
+    safe = np.where(ok, secs, 1)
+    gain = np.where(ok, (length / safe - floor) * (safe / 60) ** power, -np.inf)
+    best, steps = np.zeros(t + 1), []
+    for _ in range(count):
+        total = best[:, None] + gain
+        i = total.argmax(0)
+        value = total[i, np.arange(t + 1)]
+        top = np.maximum.accumulate(value)
+        if not np.isfinite(top[-1]) or top[-1] <= best[-1]:
+            break  # no further stretch improves the result
+        steps.append((i, np.maximum.accumulate(np.where(value >= top, np.arange(t + 1), 0))))
+        best = top
+    out, j = [], t
+    for i, at in reversed(steps):
+        end = at[j]
+        j = i[end]
+        out.append((float(slots[j] * window), float((slots[end - 1] + 1) * window)))
+    return out[::-1]
+
+
 def assign_sentences(segments: list[dict], embeddings: dict[int, list[float]], voiceprints: dict[str, list[float]],
                      threshold: float, switch: float) -> None:
     """Name every sentence from its own voice, smoothed over time (Viterbi). Sets spk to a name or NOISE.
