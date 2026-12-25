@@ -709,7 +709,7 @@ def chat(a, system: str, user: str):
         local = host == "localhost"
     if not local and not a.allow_remote_llm:
         raise SystemExit(f"{host} is not a local address; pass --allow-remote-llm only if participants agreed")
-    body = {"model": a.llm_model, "temperature": 0, "max_tokens": 2000,
+    body = {"model": a.llm_model, "temperature": 0, "max_tokens": getattr(a, "max_tokens", 2000),
             "response_format": {"type": "json_object"}, "chat_template_kwargs": {"enable_thinking": False},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     req = urllib.request.Request(a.llm_url.rstrip("/") + "/chat/completions", json.dumps(body).encode(),
@@ -717,8 +717,15 @@ def chat(a, system: str, user: str):
                                   "Authorization": "Bearer " + os.environ.get("LLM_API_KEY", "none")})
     # Local servers must not be reached through a system proxy.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if local else urllib.request.build_opener()
-    with opener.open(req, timeout=300) as r:
-        text = json.load(r)["choices"][0]["message"]["content"] or ""
+    for attempt in range(2):
+        try:
+            with opener.open(req, timeout=600) as r:
+                text = json.load(r)["choices"][0]["message"]["content"] or ""
+            break
+        except TimeoutError:
+            if attempt:
+                print("warning: no reply from the model in time; skipped")
+                return None
     try:
         return json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip()))
     except json.JSONDecodeError:
