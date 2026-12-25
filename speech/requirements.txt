@@ -1,0 +1,5 @@
+pypinyin
+funasr==1.4.30
+modelscope==1.40.3
+imageio-ffmpeg
+# torch and torchaudio: install the build that matches your CUDA driver

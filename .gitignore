@@ -53,3 +53,6 @@ eval/real-meetings/**/*.jsonl
 eval/real-meetings/data/
 .claude/
 data/
+speech/**/*.csv
+speech/**/*.wav
+__pycache__/

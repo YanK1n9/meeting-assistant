@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src blob:">
+<title>会议转写标注</title>
+<style>
+body{font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif;margin:0;color:#1e293b;background:#f8fafc}
+header{position:sticky;top:0;background:#fff;border-bottom:1px solid #cbd5e1;padding:12px 20px;display:flex;gap:12px 20px;flex-wrap:wrap;align-items:center;z-index:1}
+audio{width:100%;height:36px}
+main{padding:12px 20px}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-weight:600;padding:4px 6px}
+td{padding:3px 6px;vertical-align:top}
+tr.on{background:#dbeafe}
+input,textarea,button{font:inherit;border:1px solid #94a3b8;border-radius:4px;padding:3px 6px;background:#fff}
+input.t{width:78px}input.s{width:110px}
+textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:32px}
+button{cursor:pointer}button:hover{background:#e2e8f0}
+button.main{background:#1e3a8a;color:#fff;border-color:#1e3a8a}
+.bad{border-color:#dc2626;background:#fef2f2}
+.ops{white-space:nowrap}
+</style>
+</head>
+<body>
+<header>
+  <label>录音 <input type="file" id="audioFile" accept="audio/*,video/mp4"></label>
+  <label>初稿或已改的 CSV <input type="file" id="csvFile" accept=".csv"></label>
+  <label><input type="checkbox" id="loop"> 循环当前句</label>
+  <button class="main" id="save">导出 ref.csv</button>
+  <span id="status" role="status">文件只在本机打开，不会上传。</span>
+  <audio id="audio" controls></audio>
+  <span>快捷键：Ctrl+Enter 播放/暂停当前句，Alt+↓ / Alt+↑ 下一句 / 上一句。有人同时说话时，各写一行，时间可以重叠。</span>
+</header>
+<main>
+<datalist id="names"></datalist>
+<table><thead><tr><th>开始(秒)</th><th>结束(秒)</th><th>说话人</th><th style="width:60%">逐字稿</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table>
+</main>
+<script>
+const $ = (id) => document.getElementById(id)
+const audio = $('audio')
+let rows = [], cur = -1, dirty = false, stopAt = null
+
+function parseCsv(s) {
+  const out = []; let row = [], v = '', q = false
+  s = s.replace(/^\ufeff/, '')
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (q) { if (c === '"') { if (s[i + 1] === '"') { v += '"'; i++ } else q = false } else v += c }
+    else if (c === '"') q = true
+    else if (c === ',') { row.push(v); v = '' }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && s[i + 1] === '\n') i++; row.push(v); v = ''; if (row.some(Boolean)) out.push(row); row = [] }
+    else v += c
+  }
+  if (v || row.length) { row.push(v); out.push(row) }
+  return out
+}
+const cell = (v) => /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v
+const unnamed = (s) => !s.trim() || /^说话人\d+$/.test(s.trim()) || s.trim() === '待确认'
+const badTime = (r) => !(Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start)
+
+function status() {
+  const n = rows.filter((r) => unnamed(r.speaker)).length, t = rows.filter(badTime).length
+  $('status').textContent = `${rows.length} 句` + (n ? `，${n} 句说话人未确认` : '') + (t ? `，${t} 句时间有误` : '') + (dirty ? '，有未导出的修改' : '')
+}
+function names() {
+  $('names').replaceChildren(...[...new Set(rows.map((r) => r.speaker.trim()).filter((s) => !unnamed(s)))].map((n) => { const o = document.createElement('option'); o.value = n; return o }))
+}
+function changed() { dirty = true; status() }
+function mark(i) { cur = i; [...$('rows').children].forEach((tr, j) => tr.classList.toggle('on', j === i)) }
+function play(i) {
+  mark(i); const r = rows[i]
+  if (!audio.src || badTime(r)) return
+  if (!audio.paused && stopAt === r.end) { audio.pause(); return }
+  audio.currentTime = r.start; stopAt = r.end; audio.play()
+}
+audio.addEventListener('timeupdate', () => {
+  if (stopAt === null || audio.paused || audio.currentTime < stopAt) return
+  if ($('loop').checked && rows[cur]) audio.currentTime = rows[cur].start
+  else { audio.pause(); stopAt = null }
+})
+function button(text, title, fn) { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.title = title; b.onclick = fn; return b }
+
+function render(focus = -1) {
+  $('rows').replaceChildren(...rows.map((r, i) => {
+    const tr = document.createElement('tr')
+    const input = (key, cls, label) => {
+      const e = document.createElement('input'); e.className = cls; e.value = r[key]; e.setAttribute('aria-label', label)
+      const check = () => e.classList.toggle('bad', key === 'speaker' ? unnamed(r.speaker) : badTime(r))
+      e.oninput = () => { r[key] = key === 'speaker' ? e.value : (e.value.trim() === '' ? NaN : Number(e.value)); check(); changed() }
+      if (key === 'speaker') { e.setAttribute('list', 'names'); e.onchange = names }
+      check(); return e
+    }
+    const ta = document.createElement('textarea'); ta.value = r.text; ta.rows = Math.max(1, Math.ceil(r.text.length / 45)); ta.setAttribute('aria-label', '逐字稿')
+    ta.oninput = () => { r.text = ta.value; changed() }
+    ta.onfocus = () => mark(i)
+    const ops = document.createElement('span'); ops.className = 'ops'
+    ops.append(
+      button('▶', '播放这一句', () => play(i)), ' ',
+      button('拆分', '在光标处拆成两句，时间按字数估算', () => {
+        const k = ta.selectionStart
+        if (!k || k >= r.text.length || badTime(r)) { alert('先把光标放在要拆开的位置'); return }
+        const mid = Math.round((r.start + (r.end - r.start) * k / r.text.length) * 100) / 100
+        rows.splice(i, 1, { ...r, end: mid, text: r.text.slice(0, k) }, { ...r, start: mid, text: r.text.slice(k) }); changed(); render(i + 1)
+      }), ' ',
+      button('并入上句', '与上一句合并', () => { if (!i) return; const p = rows[i - 1]; p.end = Math.max(p.end, r.end); p.text += r.text; rows.splice(i, 1); changed(); render(i - 1) }), ' ',
+      button('加一句', '在下面插入一句（漏掉的话或同时说话的人）', () => { rows.splice(i + 1, 0, { start: r.start, end: r.end, speaker: '', text: '' }); changed(); render(i + 1) }), ' ',
+      button('删除', '删除这一句', () => { if (confirm('删除这一句？')) { rows.splice(i, 1); changed(); render() } }))
+    for (const e of [input('start', 't', '开始'), input('end', 't', '结束'), input('speaker', 's', '说话人'), ta, ops]) { const td = document.createElement('td'); td.append(e); tr.append(td) }
+    return tr
+  }))
+  names(); status()
+  if (focus >= 0) $('rows').children[focus]?.querySelector('textarea').focus()
+}
+$('audioFile').onchange = (e) => { const f = e.target.files[0]; if (f) { if (audio.src) URL.revokeObjectURL(audio.src); audio.src = URL.createObjectURL(f) } }
+$('csvFile').onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return
+  if (dirty && !confirm('有未导出的修改，确定换文件？')) { e.target.value = ''; return }
+  const [head, ...body] = parseCsv(await f.text())
+  const at = ['start', 'end', 'speaker', 'text'].map((k) => (head || []).indexOf(k))
+  if (at.includes(-1)) { alert('CSV 需要 start、end、speaker、text 四列'); return }
+  rows = body.map((c) => ({ start: parseFloat(c[at[0]]), end: parseFloat(c[at[1]]), speaker: c[at[2]] || '', text: c[at[3]] || '' }))
+  dirty = false; render(0)
+}
+$('save').onclick = () => {
+  if (!rows.length) return
+  const t = rows.findIndex(badTime), n = rows.filter((r) => unnamed(r.speaker)).length
+  if (t >= 0) { alert(`第 ${t + 1} 句的时间有误，请先改正`); $('rows').children[t].scrollIntoView({ block: 'center' }); return }
+  if (n && !confirm(`还有 ${n} 句说话人未确认，评测前需要补全。仍然导出？`)) return
+  const sorted = [...rows].sort((a, b) => a.start - b.start)
+  const csv = '\ufeff' + [['start', 'end', 'speaker', 'text'], ...sorted.map((r) => [r.start.toFixed(2), r.end.toFixed(2), r.speaker.trim(), r.text.trim()])].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n'
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'ref.csv'; a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000); dirty = false; status()
+}
+addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.key === 'Enter' && cur >= 0) { e.preventDefault(); play(cur) }
+  if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && rows.length) {
+    e.preventDefault(); const i = Math.min(rows.length - 1, Math.max(0, cur + (e.key === 'ArrowDown' ? 1 : -1)))
+    $('rows').children[i].querySelector('textarea').focus(); $('rows').children[i].scrollIntoView({ block: 'center' }); play(i)
+  }
+})
+addEventListener('beforeunload', (e) => { if (dirty) e.preventDefault() })
+</script>
+</body>
+</html>

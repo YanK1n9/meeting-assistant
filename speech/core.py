@@ -1,0 +1,261 @@
+"""Pure logic for speaker naming, term correction and scoring. Needs only pypinyin besides the standard library."""
+from __future__ import annotations
+
+import csv
+import difflib
+import math
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from pypinyin import lazy_pinyin
+
+PENDING = "待确认"
+
+
+def check_data_dir(path: str | None) -> Path:
+    """Recordings, voiceprints and the real lexicon must never sit inside a git checkout."""
+    if not path:
+        raise SystemExit("set MEETING_SPEECH_DATA to a directory outside any git repository")
+    p = Path(path).expanduser().resolve()
+    for d in (p, *p.parents):
+        if (d / ".git").exists():
+            raise SystemExit(f"{p} is inside the git repository {d}; move the data out")
+    return p
+
+
+# ---------- lexicon ----------
+
+@dataclass
+class Term:
+    term: str
+    aliases: list[str] = field(default_factory=list)
+    owners: list[str] = field(default_factory=list)
+
+
+def load_terms(path: Path) -> list[Term]:
+    """CSV columns: term, aliases (known misrecognitions, '|' separated), owners ('|' separated, optional)."""
+    if not path.exists():
+        return []
+    split = lambda s: [x.strip() for x in (s or "").split("|") if x.strip()]
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        return [Term(r["term"].strip(), split(r.get("aliases")), split(r.get("owners")))
+                for r in csv.DictReader(f) if (r.get("term") or "").strip()]
+
+
+def hotword_string(terms: list[Term]) -> str:
+    # FunASR splits hotwords on spaces, so a multi-word English term becomes several hotwords.
+    return " ".join(dict.fromkeys(t.term for t in terms))
+
+
+def sound_key(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", "".join(lazy_pinyin(s)).lower())
+
+
+def sound_similarity(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, sound_key(a), sound_key(b), autojunk=False).ratio()
+
+
+def apply_aliases(segments: list[dict], terms: list[Term]) -> list[dict]:
+    """Replace misrecognitions a person has listed. Longest alias first, in one pass, so output is not re-replaced."""
+    table = {a: t.term for t in terms for a in t.aliases if a != t.term}
+    if not table:
+        return []
+    # Alternatives include the terms themselves: an alias inside a correct longer term is left alone.
+    words = sorted({*table, *(t.term for t in terms)}, key=len, reverse=True)
+    pattern = re.compile("|".join(map(re.escape, words)))
+    log = []
+    for s in segments:
+        def sub(m, s=s):
+            wrong = m.group(0)
+            if wrong not in table:
+                return wrong
+            log.append({"id": s["id"], "start": s["start"], "wrong": wrong, "right": table[wrong], "by": "alias"})
+            return table[wrong]
+        s["text"] = pattern.sub(sub, s["text"])
+    return log
+
+
+def apply_corrections(segments: list[dict], proposals: list[dict], terms: list[Term],
+                      min_sound: float = 0.6) -> tuple[list[dict], list[dict]]:
+    """Apply model-proposed corrections that pass every check; return (applied, rejected with reason)."""
+    lexicon = {t.term for t in terms}
+    by_id = {s["id"]: s for s in segments}
+    applied, rejected = [], []
+    for p in proposals:
+        p = p if isinstance(p, dict) else {}
+        sid, wrong, right = p.get("id"), p.get("wrong"), p.get("right")
+        seg = by_id.get(sid) if isinstance(sid, int) else None
+        if seg is None or not isinstance(wrong, str) or not isinstance(right, str) or not wrong.strip():
+            reason = "malformed"
+        elif right not in lexicon:
+            reason = "not in lexicon"
+        elif wrong == right or wrong in lexicon:
+            reason = "already a term"
+        elif seg["text"].count(wrong) != 1:
+            reason = "not found exactly once"
+        elif wrong in right:
+            reason = "would add words"  # e.g. 学习 → 联邦学习
+        elif sound_similarity(wrong, right) < min_sound:
+            reason = "does not sound alike"
+        else:
+            seg["text"] = seg["text"].replace(wrong, right)
+            applied.append({"id": sid, "start": seg["start"], "wrong": wrong, "right": right, "by": "llm"})
+            continue
+        rejected.append({"id": sid, "wrong": wrong, "right": right, "reason": reason})
+    return applied, rejected
+
+
+# ---------- speakers ----------
+
+def cosine(a: list[float], b: list[float]) -> float:
+    na, nb = math.sqrt(sum(x * x for x in a)), math.sqrt(sum(x * x for x in b))
+    return sum(x * y for x, y in zip(a, b)) / (na * nb) if na and nb else 0.0
+
+
+def weighted_mean(vectors: list[list[float]], weights: list[float]) -> list[float]:
+    """Mean of unit-normalised vectors, weighted by speech duration."""
+    out = [0.0] * len(vectors[0])
+    for v, w in zip(vectors, weights):
+        n = math.sqrt(sum(x * x for x in v)) or 1.0
+        for i, x in enumerate(v):
+            out[i] += w * x / n
+    return out
+
+
+def identify(clusters: dict[str, list[float]], voiceprints: dict[str, list[float]], attendees: list[str],
+             threshold: float, margin: float) -> dict[str, dict]:
+    """Name each cluster from its voiceprint, or leave it pending. Two clusters may be one over-split person."""
+    pool = {n: v for n, v in voiceprints.items() if n in attendees}
+    out = {}
+    for spk, emb in clusters.items():
+        ranked = sorted(((cosine(emb, v), n) for n, v in pool.items()), reverse=True)
+        top = ranked[0][0] if ranked else 0.0
+        lead = top - ranked[1][0] if len(ranked) > 1 else top
+        ok = bool(ranked) and top >= threshold and lead >= margin
+        out[spk] = {"name": ranked[0][1] if ok else None, "by": "voice" if ok else None,
+                    "scores": {n: round(s, 3) for s, n in ranked}}
+    return out
+
+
+def accept_content(speakers: dict[str, dict], answers: list[dict], segments: list[dict], attendees: list[str],
+                   floor: float) -> list[dict]:
+    """Fill pending speakers from content evidence. Never overrides a voice match; evidence must be a real quote."""
+    text = {s["id"]: s["text"] for s in segments}
+    rejected = []
+    for a in answers:
+        a = a if isinstance(a, dict) else {}
+        spk, name, quote, sid = str(a.get("speaker")), a.get("name"), a.get("quote"), a.get("segment")
+        info = speakers.get(spk)
+        if name is None:
+            continue
+        if info is None or info["name"]:
+            reason = "speaker unknown or already named"
+        elif name not in attendees:
+            reason = "not an attendee"
+        elif info["scores"].get(name, floor) < floor:
+            reason = "voice does not match"
+        elif not isinstance(quote, str) or len(quote.strip()) < 2 or not isinstance(sid, int) or quote not in text.get(sid, ""):
+            reason = "quote not in transcript"
+        else:
+            info.update(name=name, by="content", evidence={"segment": sid, "quote": quote})
+            continue
+        rejected.append({**a, "reason": reason})
+    return rejected
+
+
+# ---------- scoring ----------
+
+def normalize(s: str) -> str:
+    return re.sub(r"[\W_]+", "", s.lower())
+
+
+def edit_distance(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        cur = [i]
+        for j, y in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[-1] + 1, prev[j - 1] + (x != y)))
+        prev = cur
+    return prev[-1]
+
+
+def count_terms(text: str, terms: list[Term]) -> dict[str, int]:
+    """Longest match first, so a term inside a longer term is not counted twice."""
+    keys = {normalize(t.term): t.term for t in terms if normalize(t.term)}
+    if not keys:
+        return {}
+    out: dict[str, int] = {}
+    for m in re.finditer("|".join(map(re.escape, sorted(keys, key=len, reverse=True))), normalize(text)):
+        out[keys[m.group(0)]] = out.get(keys[m.group(0)], 0) + 1
+    return out
+
+
+def _best_mapping(overlap: list[list[int]]) -> int:
+    """Largest total overlap of a one-to-one ref/hyp speaker mapping (bitmask DP)."""
+    best = {0: 0}
+    for row in overlap:
+        nxt = dict(best)
+        for mask, v in best.items():
+            for j, o in enumerate(row):
+                if o and not mask >> j & 1:
+                    m = mask | 1 << j
+                    nxt[m] = max(nxt.get(m, 0), v + o)
+        best = nxt
+    return max(best.values())
+
+
+def score(ref: list[dict], hyp: list[dict], speakers: dict[str, dict], terms: list[Term], step: float = 0.1) -> dict:
+    """ref rows: start, end (s), speaker, text. hyp segments: start, end (s), spk, text. No forgiveness collar."""
+    lo, hi = min(r["start"] for r in ref), max(r["end"] for r in ref)
+    inside = [h for h in hyp if lo <= (h["start"] + h["end"]) / 2 <= hi]
+    by_time = lambda rows: "".join(r["text"] for r in sorted(rows, key=lambda r: r["start"]))
+    rt, ht = by_time(ref), by_time(inside)
+    nr = normalize(rt)
+    rc, hc = count_terms(rt, terms), count_terms(ht, terms)
+    hit = sum(min(n, hc.get(t, 0)) for t, n in rc.items())
+    spurious = sum(max(0, n - rc.get(t, 0)) for t, n in hc.items())
+
+    n = round((hi - lo) / step)
+    def frames(rows, key):
+        out = [set() for _ in range(n)]
+        for r in rows:
+            for i in range(max(0, round((r["start"] - lo) / step)), min(n, round((r["end"] - lo) / step))):
+                out[i].add(r[key])
+        return out
+    rf, hf = frames(ref, "speaker"), frames(hyp, "spk")
+    total = sum(map(len, rf))
+    miss = sum(max(0, len(a) - len(b)) for a, b in zip(rf, hf))
+    false_alarm = sum(max(0, len(b) - len(a)) for a, b in zip(rf, hf))
+    rs, hs = sorted(set().union(*rf)), sorted(set().union(*hf))
+    overlap = [[sum(r in a and h in b for a, b in zip(rf, hf)) for h in hs] for r in rs]
+    confusion = sum(min(len(a), len(b)) for a, b in zip(rf, hf)) - _best_mapping(overlap)
+
+    correct = wrong = pending = 0
+    for a, b in zip(rf, hf):
+        names = [speakers.get(h, {}).get("name") for h in b]
+        good = len(a & {x for x in names if x})
+        correct += good
+        rest = min(len(a), len(b)) - good
+        unnamed = min(rest, names.count(None))
+        pending += unnamed
+        wrong += rest - unnamed
+    pct = lambda k, d: round(k / d, 4) if d else None
+    return {
+        "cer": pct(edit_distance(nr, normalize(ht)), len(nr)),
+        "term_recall": pct(hit, sum(rc.values())), "term_spurious": spurious, "term_ref": sum(rc.values()),
+        "der": pct(miss + false_alarm + confusion, total),
+        "speaker_correct": pct(correct, total), "speaker_wrong": pct(wrong, total),
+        "speaker_pending": pct(pending, total), "speaker_missed": pct(miss, total),
+        "ref_seconds": round(hi - lo, 1),
+    }
+
+
+def load_ref(path: Path) -> list[dict]:
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        rows = [{"start": float(r["start"]), "end": float(r["end"]), "speaker": r["speaker"].strip(), "text": r["text"]}
+                for r in csv.DictReader(f)]
+    bad = [i + 2 for i, r in enumerate(rows) if r["end"] <= r["start"] or r["speaker"] in ("", PENDING) or re.fullmatch(r"说话人\d+", r["speaker"])]
+    if not rows or bad:
+        raise SystemExit(f"{path}: " + (f"fix time or speaker on lines {bad[:20]}" if rows else "empty"))
+    return rows
