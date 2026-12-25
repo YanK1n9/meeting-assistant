@@ -225,11 +225,12 @@ def report_blocks(starts: list[float], vectors: list[list[float]], weights: list
 
 
 def assign_sentences(segments: list[dict], embeddings: dict[int, list[float]], voiceprints: dict[str, list[float]],
-                     threshold: float, switch: float) -> None:
+                     threshold: float, switch: float, expected: dict[int, str] | None = None, bonus: float = 0.0) -> None:
     """Name every sentence from its own voice, smoothed over time (Viterbi). Sets spk to a name or NOISE.
 
     A sentence scores its similarity to each voiceprint; "nobody I know" scores `threshold`. Changing speaker
     costs `switch`, and short sentences weigh less, so a one-second "嗯" follows its surroundings.
+    `expected` names who a person said was speaking; that name gets `bonus`, so a clear interjection still wins.
     """
     states = [*voiceprints, NOISE]
     if not segments:
@@ -244,6 +245,8 @@ def assign_sentences(segments: list[dict], embeddings: dict[int, list[float]], v
             stay = total[j] >= total[best] - switch
             came.append(j if stay else best)
             emit = 0.0 if emb is None else threshold if name == NOISE else cosine(emb, voiceprints[name])
+            if emb is not None and expected and expected.get(s["id"]) == name:
+                emit += bonus
             nxt.append((total[j] if stay else total[best] - switch) + w * emit)
         total = nxt
         back.append(came)

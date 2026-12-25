@@ -58,6 +58,13 @@ class Speakers(unittest.TestCase):
         self.assertEqual([x["spk"] for x in s], ["1", "-1", "-1", "0"])
         self.assertIsNone(core.identify(clusters, {"甲": [1.0, 0.0]}, ["甲"], 0.5, 0.1)["-1"]["name"])
 
+    def test_assign_uses_named_stretches(self):
+        a, b, weak = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.5, 0.0, 0.866]  # weak: 甲 after the microphone moved
+        s = [{"id": i, "start": i * 3.0, "end": i * 3.0 + 3, "spk": "0", "text": ""} for i in range(7)]
+        emb = {0: weak, 1: weak, 2: b, 3: weak, 4: weak, 5: weak, 6: weak}
+        core.assign_sentences(s, emb, {"甲": a, "乙": b}, 0.6, 0.15, {i: "甲" for i in range(5)}, 0.2)
+        self.assertEqual([x["spk"] for x in s], ["甲", "甲", "乙", "甲", "甲", core.NOISE, core.NOISE])
+
     def test_report_blocks(self):
         # Three reports by different voices, the middle one short, with mixed chatter between them.
         rows = []

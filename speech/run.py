@@ -311,7 +311,13 @@ def cmd_assign(data: Path, a) -> None:
     segs, audio = doc["segments"], load_audio(m.audio())
     long = [s for s in segs if s["end"] - s["start"] >= 0.6]
     vectors = embed(sv, [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in long])
-    core.assign_sentences(segs, dict(zip((s["id"] for s in long), vectors)), prints, a.threshold, a.switch)
+    # Stretches a person named are better evidence than a voiceprint, e.g. after the microphone was moved.
+    expected, plan = {}, m.dir / "schedule.csv"
+    if plan.exists():
+        expected = {s["id"]: n for n, spans in core.load_schedule(plan, m.attendees).items() for lo, hi in spans
+                    for s in segs if lo <= (s["start"] + s["end"]) / 2 < hi}
+    core.assign_sentences(segs, dict(zip((s["id"] for s in long), vectors)), prints, a.threshold, a.switch,
+                          expected, a.bonus)
     used = sorted({s["spk"] for s in segs})
     doc["clusters"] = {k: prints.get(k, []) for k in used}
     doc["seconds"] = {k: round(sum(s["end"] - s["start"] for s in segs if s["spk"] == k), 1) for k in used}
@@ -523,6 +529,7 @@ def main() -> None:
     s = add("assign", cmd_assign, inp="hot")
     s.add_argument("--threshold", type=float, default=0.6, help="below this a sentence is 待确认; one far-field mic makes different people score 0.4-0.7")
     s.add_argument("--switch", type=float, default=0.15, help="cost of changing speaker between sentences")
+    s.add_argument("--bonus", type=float, default=0.2, help="added for the person named in schedule.csv at that time")
     s = add("fuse", cmd_fuse, inp="hot+voice", llm=True)
     s.add_argument("--floor", type=float, default=0.2, help="reject a name whose voice score is below this")
     s = add("correct", cmd_correct, inp="hot+voice", llm=True)
