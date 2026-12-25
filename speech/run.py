@@ -239,9 +239,9 @@ def cmd_enroll_meeting(data: Path, a) -> None:
             continue
         own = [s for s in segs if s["end"] - s["start"] >= 1.5
                and any(lo <= s["start"] and s["end"] <= hi for lo, hi in schedule[name])]
-        own = sorted(own, key=lambda s: s["start"] - s["end"])[:60]
+        own = sorted(own, key=lambda s: s["start"] - s["end"])  # all of them: the longest few may be someone else's
         clips = [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in own]
-        idx = core.main_voice(embed(sv, clips), [len(c) / SR for c in clips]) if clips else []
+        idx = core.main_voice(embed(sv, clips), [len(c) / SR for c in clips], a.keep) if clips else []
         use, total = [], 0.0
         for i in idx:
             if total >= 60:
@@ -475,9 +475,10 @@ def main() -> None:
     s.add_argument("--force", action="store_true")
     s = add("name", cmd_name, inp="hot")
     s.add_argument("--save-voices", action="store_true", help="save clips to enroll/ for members who agreed")
-    add("enroll-meeting", cmd_enroll_meeting, inp="hot")
+    s = add("enroll-meeting", cmd_enroll_meeting, inp="hot")
+    s.add_argument("--keep", type=float, default=0.65, help="drop sentences less similar than this to the main voice")
     s = add("assign", cmd_assign, inp="hot")
-    s.add_argument("--threshold", type=float, default=0.4, help="below this a sentence is 待确认")
+    s.add_argument("--threshold", type=float, default=0.6, help="below this a sentence is 待确认; one far-field mic makes different people score 0.4-0.7")
     s.add_argument("--switch", type=float, default=0.15, help="cost of changing speaker between sentences")
     s = add("fuse", cmd_fuse, inp="hot+voice", llm=True)
     s.add_argument("--floor", type=float, default=0.2, help="reject a name whose voice score is below this")

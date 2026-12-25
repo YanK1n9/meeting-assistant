@@ -76,6 +76,7 @@ Voiceprints cut from a meeting make its own scores optimistic. Measure on a **di
 ## Known limits
 
 - Default thresholds are starting points. Set them on development meetings, never on the test meetings; the same applies to the term list and enrollment clips.
+- With one far-field microphone, different people score 0.4–0.7 against each other, so `assign` defaults to 0.6: at 0.4, people without a voiceprint are nearly always given someone else's name.
 - Diarization assigns one speaker at a time, so overlapping speech is always partly missed.
 - References corrected from a draft lean towards that draft. Correct against the audio, and keep the excerpt the same for every system compared.
 
