@@ -11,6 +11,7 @@ from pathlib import Path
 from pypinyin import lazy_pinyin
 
 PENDING = "待确认"
+NOISE = "-1"  # sentences the clustering could not place; never named as a group
 
 
 def check_data_dir(path: str | None) -> Path:
@@ -129,12 +130,111 @@ def identify(clusters: dict[str, list[float]], voiceprints: dict[str, list[float
     pool = {n: v for n, v in voiceprints.items() if n in attendees}
     out = {}
     for spk, emb in clusters.items():
+        if spk == NOISE:
+            out[spk] = {"name": None, "by": None, "scores": {}}
+            continue
         ranked = sorted(((cosine(emb, v), n) for n, v in pool.items()), reverse=True)
         top = ranked[0][0] if ranked else 0.0
         lead = top - ranked[1][0] if len(ranked) > 1 else top
         ok = bool(ranked) and top >= threshold and lead >= margin
         out[spk] = {"name": ranked[0][1] if ok else None, "by": "voice" if ok else None,
                     "scores": {n: round(s, 3) for s, n in ranked}}
+    return out
+
+
+def parse_clock(s: str) -> float:
+    """'75', '1:15' or '1:02:03' → seconds."""
+    t = 0.0
+    for part in s.strip().replace("：", ":").split(":"):
+        t = t * 60 + float(part)
+    return t
+
+
+def load_schedule(path: Path, attendees: list[str]) -> dict[str, list[tuple[float, float]]]:
+    """CSV name,start,end: stretches where mostly that person speaks. A name may have several rows."""
+    out: dict[str, list[tuple[float, float]]] = {}
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        for i, r in enumerate(csv.DictReader(f), 2):
+            name = (r.get("name") or "").strip()
+            if not name:
+                continue
+            try:
+                lo, hi = parse_clock(r["start"]), parse_clock(r["end"])
+            except (KeyError, ValueError, AttributeError):
+                raise SystemExit(f"{path.name} line {i}: times look like 1:02:03 or 62:03")
+            if name not in attendees or hi <= lo:
+                raise SystemExit(f"{path.name} line {i}: " + ("end is not after start" if hi <= lo else f"{name} is not in the attendee list"))
+            out.setdefault(name, []).append((lo, hi))
+    return out
+
+
+def main_voice(vectors: list[list[float]], weights: list[float], keep: float = 0.5) -> list[int]:
+    """Indices of the dominant voice: drops other people's interjections inside someone's report."""
+    # Start from the most central sentence, not the mean, so a loud minority cannot pull the start point.
+    centre = max(vectors, key=lambda v: sum(w * cosine(v, u) for u, w in zip(vectors, weights)))
+    idx: list[int] = []
+    for _ in range(3):
+        idx = [i for i, v in enumerate(vectors) if cosine(v, centre) >= keep]
+        if not idx:
+            return []
+        centre = weighted_mean([vectors[i] for i in idx], [weights[i] for i in idx])
+    return idx
+
+
+def assign_sentences(segments: list[dict], embeddings: dict[int, list[float]], voiceprints: dict[str, list[float]],
+                     threshold: float, switch: float) -> None:
+    """Name every sentence from its own voice, smoothed over time (Viterbi). Sets spk to a name or NOISE.
+
+    A sentence scores its similarity to each voiceprint; "nobody I know" scores `threshold`. Changing speaker
+    costs `switch`, and short sentences weigh less, so a one-second "嗯" follows its surroundings.
+    """
+    states = [*voiceprints, NOISE]
+    if not segments:
+        return
+    total, back = [0.0] * len(states), []
+    for s in segments:
+        emb = embeddings.get(s["id"])
+        w = min(s["end"] - s["start"], 3.0) / 3.0
+        best = max(range(len(states)), key=lambda j: total[j])
+        nxt, came = [], []
+        for j, name in enumerate(states):
+            stay = total[j] >= total[best] - switch
+            came.append(j if stay else best)
+            emit = 0.0 if emb is None else threshold if name == NOISE else cosine(emb, voiceprints[name])
+            nxt.append((total[j] if stay else total[best] - switch) + w * emit)
+        total = nxt
+        back.append(came)
+    j = max(range(len(states)), key=lambda j: total[j])
+    for s, came in zip(reversed(segments), reversed(back)):
+        s["spk"] = states[j]
+        j = came[j]
+
+
+def place_noise(segments: list[dict], embeddings: dict[int, list[float]], clusters: dict[str, list[float]],
+                threshold: float = 0.5) -> int:
+    """Move unplaced sentences to the nearest cluster when the voice is close enough; return how many moved."""
+    moved = 0
+    for s in segments:
+        if s["spk"] == NOISE and s["id"] in embeddings and clusters:
+            best = max((cosine(embeddings[s["id"]], v), k) for k, v in clusters.items() if k != NOISE)
+            if best[0] >= threshold:
+                s["spk"] = best[1]
+                moved += 1
+    return moved
+
+
+def names_from_person(rows: list[dict], speakers: dict[str, dict], attendees: list[str]) -> dict[str, dict]:
+    """Names a person typed into speakers.csv. Several clusters may get one name; blank stays pending."""
+    out = {k: {"name": None, "by": None, "scores": v.get("scores", {})} for k, v in speakers.items()}
+    for i, r in enumerate(rows, 2):
+        spk, name = r["spk"].strip(), (r.get("name") or "").strip()
+        if not name:
+            continue
+        if spk not in out or spk == NOISE:
+            raise SystemExit(f"speakers.csv line {i}: speaker {spk} cannot be named")
+        if name not in attendees:
+            raise SystemExit(f"speakers.csv line {i}: {name} is not in the attendee list")
+        out[spk].update(name=name, by="person")
     return out
 
 
@@ -192,17 +292,36 @@ def count_terms(text: str, terms: list[Term]) -> dict[str, int]:
 
 
 def _best_mapping(overlap: list[list[int]]) -> int:
-    """Largest total overlap of a one-to-one ref/hyp speaker mapping (bitmask DP)."""
-    best = {0: 0}
-    for row in overlap:
-        nxt = dict(best)
-        for mask, v in best.items():
-            for j, o in enumerate(row):
-                if o and not mask >> j & 1:
-                    m = mask | 1 << j
-                    nxt[m] = max(nxt.get(m, 0), v + o)
-        best = nxt
-    return max(best.values())
+    """Largest total overlap of a one-to-one ref/hyp speaker mapping (Hungarian algorithm, O(n^3))."""
+    if not overlap or not overlap[0]:
+        return 0
+    rows = overlap if len(overlap) <= len(overlap[0]) else [list(c) for c in zip(*overlap)]
+    n, m = len(rows), len(rows[0])
+    u, v, match = [0] * (n + 1), [0] * (m + 1), [0] * (m + 1)
+    for i in range(1, n + 1):
+        match[0], j0 = i, 0
+        low, prev, used = [math.inf] * (m + 1), [0] * (m + 1), [False] * (m + 1)
+        while match[j0]:
+            used[j0] = True
+            i0, delta, j1 = match[j0], math.inf, 0
+            for j in range(1, m + 1):
+                if not used[j]:
+                    cost = -rows[i0 - 1][j - 1] - u[i0] - v[j]
+                    if cost < low[j]:
+                        low[j], prev[j] = cost, j0
+                    if low[j] < delta:
+                        delta, j1 = low[j], j
+            for j in range(m + 1):
+                if used[j]:
+                    u[match[j]] += delta
+                    v[j] -= delta
+                else:
+                    low[j] -= delta
+            j0 = j1
+        while j0:
+            match[j0] = match[prev[j0]]
+            j0 = prev[j0]
+    return sum(rows[match[j] - 1][j - 1] for j in range(1, m + 1) if match[j])
 
 
 def score(ref: list[dict], hyp: list[dict], speakers: dict[str, dict], terms: list[Term], step: float = 0.1) -> dict:

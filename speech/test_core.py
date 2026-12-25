@@ -1,3 +1,5 @@
+import itertools
+import random
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +51,42 @@ class Speakers(unittest.TestCase):
         self.assertIsNone(r["2"]["name"])  # 丙 is not on the attendee list
         self.assertNotIn("丙", r["2"]["scores"])
 
+    def test_noise(self):
+        clusters = {"0": [1.0, 0.0], "1": [0.0, 1.0], "-1": []}
+        s = [seg(0, 0, 2, "-1", "a"), seg(1, 2, 4, "-1", "b"), seg(2, 4, 4.5, "-1", "c"), seg(3, 5, 6, "0", "d")]
+        self.assertEqual(core.place_noise(s, {0: [0.1, 0.9], 1: [-1, -1]}, clusters), 1)
+        self.assertEqual([x["spk"] for x in s], ["1", "-1", "-1", "0"])
+        self.assertIsNone(core.identify(clusters, {"甲": [1.0, 0.0]}, ["甲"], 0.5, 0.1)["-1"]["name"])
+
+    def test_assign_sentences(self):
+        a, b, x = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]
+        s = [seg(0, 0, 5, "0", ""), seg(1, 5, 5.7, "0", ""), seg(2, 6, 11, "0", ""), seg(3, 11, 16, "0", ""), seg(4, 16, 21, "0", "")]
+        core.assign_sentences(s, {0: a, 1: [0.5, 0.6, 0.0], 2: a, 3: b, 4: x}, {"甲": a, "乙": b}, 0.4, 0.15)
+        self.assertEqual([r["spk"] for r in s], ["甲", "甲", "甲", "乙", "-1"])
+
+    def test_main_voice_drops_interjections(self):
+        a, b = [1.0, 0.1], [0.0, 1.0]
+        self.assertEqual(core.main_voice([a, b, a, a], [5, 6, 5, 5]), [0, 2, 3])
+
+    def test_schedule(self):
+        self.assertEqual([core.parse_clock(t) for t in ("75", "1:15", "1:02:03")], [75, 75, 3723])
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "schedule.csv"
+            f.write_text("name,start,end\n甲,0:10,5:00\n甲,8:00,9:00\n", encoding="utf-8")
+            self.assertEqual(core.load_schedule(f, ["甲"]), {"甲": [(10, 300), (480, 540)]})
+            for bad in ("乙,0,5", "甲,9,5", "甲,x,5"):
+                f.write_text("name,start,end\n" + bad, encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    core.load_schedule(f, ["甲"])
+
+    def test_names_from_person(self):
+        sp = {"0": {}, "1": {}, "2": {}, "-1": {}}
+        r = core.names_from_person([{"spk": "0", "name": "甲"}, {"spk": "2", "name": " 甲 "}, {"spk": "1", "name": ""}], sp, ["甲"])
+        self.assertEqual([r[k]["name"] for k in sp], ["甲", None, "甲", None])
+        for row in ({"spk": "0", "name": "错字"}, {"spk": "-1", "name": "甲"}, {"spk": "9", "name": "甲"}):
+            with self.assertRaises(SystemExit):
+                core.names_from_person([row], sp, ["甲"])
+
     def test_content_cannot_override_or_invent(self):
         s = [seg(0, 0, 1, "1", "我是乙，我来汇报")]
         def run(**kw):
@@ -87,6 +125,15 @@ class Score(unittest.TestCase):
         ref = [{"start": 0, "end": 10, "speaker": "甲", "text": "a"}, {"start": 5, "end": 10, "speaker": "乙", "text": "b"}]
         r = core.score(ref, [seg(0, 0, 10, "0", "a")], {"0": {"name": "甲"}}, [])
         self.assertAlmostEqual(r["der"], 5 / 15, places=3)
+
+    def test_best_mapping_matches_brute_force(self):
+        rng = random.Random(1)
+        for _ in range(200):
+            n, m = rng.randint(1, 5), rng.randint(1, 5)
+            o = [[rng.choice([0, 0, rng.randint(1, 50)]) for _ in range(m)] for _ in range(n)]
+            wide = o if n <= m else [list(c) for c in zip(*o)]
+            brute = max(sum(r[j] for r, j in zip(wide, p)) for p in itertools.permutations(range(len(wide[0])), len(wide)))
+            self.assertEqual(core._best_mapping(o), brute)
 
     def test_edit_distance(self):
         self.assertEqual(core.edit_distance("kitten", "sitting"), 3)

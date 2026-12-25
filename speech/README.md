@@ -46,6 +46,22 @@ python run.py score m1 m2                        # table of all variants
 python -m unittest                               # core logic tests
 ```
 
+### Large meetings where people report in turn
+
+Automatic clustering merges similar voices when there are many speakers, and a merged cluster cannot be split by naming it. If you know who reported when, use that instead; nobody has to record enrollment clips:
+
+```bash
+python run.py transcribe m1
+# write meetings/m1/schedule.csv: name,start,end  (e.g. 张三,0:05:10,0:09:40; several rows per name allowed)
+python run.py enroll-meeting m1      # clips from each stretch; other people's interjections are dropped
+python run.py enroll
+python run.py assign m1              # names every sentence by voice → out/hot+sentence.json
+```
+
+For smaller meetings without a schedule, `speakers` lists the detected clusters in `speakers.csv`; fill in names and run `name` (`--save-voices` keeps clips for later meetings).
+
+Voiceprints cut from a meeting make its own scores optimistic. Measure on a **different** meeting.
+
 `terms`, `fuse` and `correct` need an OpenAI-compatible server (`LLM_URL`, `LLM_MODEL`), e.g. vLLM. `correct --alias-only` needs none. Set `MODELSCOPE_CACHE` to use downloaded models offline.
 
 ## Metrics
@@ -65,4 +81,13 @@ python -m unittest                               # core logic tests
 
 ## Results
 
-_No real meeting measured yet._ Only a synthetic clip from public samples has been run, to check that the steps work.
+_No real meeting measured yet._
+
+Scale check on synthetic audio (88 min, 18 pseudo-voices made by pitch-shifting 3 public samples; enrollment from each voice's first turn). It shows which method survives many speakers, not real-room accuracy: there is no overlap, echo or distance.
+
+| Naming method | right name | wrong name |
+|---|---|---|
+| clusters named by a person | 56.5% | 31.3% |
+| per-sentence voice match (`assign`) | 85.2% | 1.2% |
+
+Share of reference time; 12.2% is counted as missed for both, because the reference spans include pauses. Processing took 5.5 min on one shared GPU, about 2.6 GB of memory.

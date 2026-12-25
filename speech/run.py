@@ -116,7 +116,9 @@ def cmd_transcribe(data: Path, a) -> None:
     m = Meeting(data, a.meeting)
     audio = load_audio(m.audio())
     terms = core.load_terms(data / "lexicon/terms.csv") if a.hotwords else []
-    asr = auto_model("paraformer-zh", vad_model=model_path("fsmn-vad"), punc_model=model_path("ct-punc"),
+    # FunASR counts at most 15 speakers by default. Leave room for one person split into several clusters.
+    cap = max(15, len(m.attendees) + 8)
+    asr = auto_model("paraformer-zh", max_num_spks=cap, vad_model=model_path("fsmn-vad"), punc_model=model_path("ct-punc"),
                      spk_model=model_path("cam++"))
     opts = {}
     if terms:
@@ -131,13 +133,21 @@ def cmd_transcribe(data: Path, a) -> None:
         raise SystemExit("no speech found")
     # One voiceprint per cluster over the whole meeting; very short sentences are too noisy to use.
     sv, clusters, seconds = auto_model("cam++"), {}, {}
-    for spk in sorted({s["spk"] for s in segs}):
+    cut = lambda s: audio[int(s["start"] * SR):int(s["end"] * SR)]
+    for spk in sorted({s["spk"] for s in segs} - {core.NOISE}, key=int):
         own = sorted((s for s in segs if s["spk"] == spk), key=lambda s: s["start"] - s["end"])
-        seconds[spk] = round(sum(s["end"] - s["start"] for s in own), 1)
         use = [s for s in own if s["end"] - s["start"] >= 1.5][:40] or own[:1]
-        clips = [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in use]
+        clips = [cut(s) for s in use]
         clusters[spk] = core.weighted_mean(embed(sv, clips), [len(c) / SR for c in clips])
-    print(f"{len(audio) / SR:.0f} s audio, {len(segs)} sentences, {len(clusters)} speakers, {time.time() - t:.1f} s")
+    noise = [s for s in segs if s["spk"] == core.NOISE and s["end"] - s["start"] >= 1]
+    if noise:
+        moved = core.place_noise(segs, dict(zip([s["id"] for s in noise], embed(sv, [cut(s) for s in noise]))), clusters)
+        print(f"{moved} of {len(noise)} unplaced sentences assigned by voice")
+    if any(s["spk"] == core.NOISE for s in segs):
+        clusters[core.NOISE] = []
+    for spk in clusters:
+        seconds[spk] = round(sum(s["end"] - s["start"] for s in segs if s["spk"] == spk), 1)
+    print(f"{len(audio) / SR:.0f} s audio, {len(segs)} sentences, {len(clusters.keys() - {core.NOISE})} speakers, {time.time() - t:.1f} s")
     write_json(m.variant("hot" if terms else "base"), {
         "segments": segs, "clusters": clusters, "seconds": seconds, "hotwords": len(terms),
         "speakers": {k: {"name": None, "by": None, "scores": {}} for k in clusters}})
@@ -155,6 +165,122 @@ def cmd_identify(data: Path, a) -> None:
     write_json(m.variant(a.input + "+voice"), doc)
 
 
+def cmd_speakers(data: Path, a) -> None:
+    """One row per detected speaker, for a person to fill in the name column."""
+    m = Meeting(data, a.meeting)
+    doc = read_json(m.variant(a.input))
+    out = m.dir / "speakers.csv"
+    if out.exists() and not a.force:
+        raise SystemExit(f"{out} exists; pass --force to overwrite the names in it")
+    clock = lambda t: f"{int(t) // 3600:d}:{int(t) // 60 % 60:02d}:{int(t) % 60:02d}"
+    rows = []
+    for spk, sec in doc["seconds"].items():
+        if spk == core.NOISE:
+            continue
+        own = [s for s in doc["segments"] if s["spk"] == spk]
+        longest = sorted(own, key=lambda s: s["start"] - s["end"])[:3]
+        rows.append([spk, "", clock(own[0]["start"]), sec,
+                     " / ".join(clock(s["start"]) for s in longest), " / ".join(s["text"][:60] for s in longest)])
+    rows.sort(key=lambda r: next(s["start"] for s in doc["segments"] if s["spk"] == r[0]))
+    with out.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["spk", "name", "first_heard", "seconds", "listen_at", "sample"])
+        w.writerows(rows)
+    print(f"{len(rows)} speakers → {out}; fill in name (same name twice = one person split in two)")
+
+
+def cmd_name(data: Path, a) -> None:
+    m = Meeting(data, a.meeting)
+    doc = read_json(m.variant(a.input))
+    with (m.dir / "speakers.csv").open(encoding="utf-8-sig", newline="") as f:
+        doc["speakers"] = core.names_from_person(list(csv.DictReader(f)), doc["speakers"], m.attendees)
+    show(doc)
+    write_json(m.variant(a.input + "+person"), doc)
+    if not a.save_voices:
+        return
+    # Keep clips, not only vectors: enroll rebuilds everything from enroll/, so deletion stays in one place.
+    import numpy as np
+    import soundfile as sf
+    members, audio = read_json(data / "members.json"), load_audio(m.audio())
+    for name in sorted({i["name"] for i in doc["speakers"].values() if i["name"]}):
+        if members.get(name, {}).get("voiceprint_consent") is not True:
+            print(f"skip {name}: no voiceprint_consent in members.json")
+            continue
+        own = sorted((s for s in doc["segments"] if doc["speakers"][s["spk"]]["name"] == name
+                      and s["end"] - s["start"] >= 1.5), key=lambda s: s["start"] - s["end"])
+        clips, total = [], 0.0
+        for s in own:
+            if total >= 60:
+                break
+            clips.append(audio[int(s["start"] * SR):int(s["end"] * SR)])
+            total += s["end"] - s["start"]
+        if clips:
+            d = data / "enroll" / name
+            d.mkdir(parents=True, exist_ok=True)
+            sf.write(d / f"from-{a.meeting}.wav", np.concatenate(clips), SR)
+            print(f"{name}: {total:.0f} s saved")
+    print("run enroll to rebuild the voiceprints")
+
+
+def cmd_enroll_meeting(data: Path, a) -> None:
+    """Cut voiceprint clips out of the meeting itself, from schedule.csv (who reported when)."""
+    import numpy as np
+    import soundfile as sf
+    m = Meeting(data, a.meeting)
+    schedule = core.load_schedule(m.dir / "schedule.csv", m.attendees)
+    members, segs = read_json(data / "members.json"), read_json(m.variant(a.input))["segments"]
+    audio, sv = load_audio(m.audio()), auto_model("cam++")
+    for name in m.attendees:
+        if name not in schedule:
+            print(f"{name}: not in schedule.csv, no voiceprint")
+            continue
+        if members.get(name, {}).get("voiceprint_consent") is not True:
+            print(f"skip {name}: no voiceprint_consent in members.json")
+            continue
+        own = [s for s in segs if s["end"] - s["start"] >= 1.5
+               and any(lo <= s["start"] and s["end"] <= hi for lo, hi in schedule[name])]
+        own = sorted(own, key=lambda s: s["start"] - s["end"])[:60]
+        clips = [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in own]
+        idx = core.main_voice(embed(sv, clips), [len(c) / SR for c in clips]) if clips else []
+        use, total = [], 0.0
+        for i in idx:
+            if total >= 60:
+                break
+            use.append(clips[i])
+            total += len(clips[i]) / SR
+        if not use:
+            print(f"{name}: no usable speech in the given time")
+            continue
+        d = data / "enroll" / name
+        d.mkdir(parents=True, exist_ok=True)
+        sf.write(d / f"from-{a.meeting}.wav", np.concatenate(use), SR)
+        note = "" if len(idx) >= 0.6 * len(own) else "  check the times: several voices in this stretch"
+        print(f"{name}: {total:.0f} s, {len(idx)}/{len(own)} sentences share one voice{note}")
+    print("run enroll to rebuild the voiceprints")
+
+
+def cmd_assign(data: Path, a) -> None:
+    """Name each sentence from its own voice, ignoring the automatic clusters. Best for many known speakers."""
+    m = Meeting(data, a.meeting)
+    doc, prints = read_json(m.variant(a.input)), read_json(data / "voiceprints.json")
+    prints = {n: v for n, v in prints.items() if n in m.attendees}
+    if not prints:
+        raise SystemExit("no attendee has a voiceprint; run enroll first")
+    for n in set(m.attendees) - prints.keys():
+        print(f"no voiceprint for attendee {n}")
+    segs, audio = doc["segments"], load_audio(m.audio())
+    long = [s for s in segs if s["end"] - s["start"] >= 0.6]
+    vectors = embed(auto_model("cam++"), [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in long])
+    core.assign_sentences(segs, dict(zip((s["id"] for s in long), vectors)), prints, a.threshold, a.switch)
+    used = sorted({s["spk"] for s in segs})
+    doc["clusters"] = {k: prints.get(k, []) for k in used}
+    doc["seconds"] = {k: round(sum(s["end"] - s["start"] for s in segs if s["spk"] == k), 1) for k in used}
+    doc["speakers"] = {k: {"name": None if k == core.NOISE else k, "by": None if k == core.NOISE else "voice",
+                           "scores": {}} for k in used}
+    show(doc)
+    write_json(m.variant(a.input + "+sentence"), doc)
+
+
 def cmd_fuse(data: Path, a) -> None:
     m = Meeting(data, a.meeting)
     doc = read_json(m.variant(a.input))
@@ -162,7 +288,7 @@ def cmd_fuse(data: Path, a) -> None:
     label = lambda s: doc["speakers"][s["spk"]]["name"] or f"说话人{s['spk']}"
     answers = []
     for spk, info in doc["speakers"].items():
-        if info["name"]:
+        if info["name"] or spk == core.NOISE:
             continue
         own = [i for i, s in enumerate(segs) if s["spk"] == spk]
         turns = [i for i in own if i == 0 or segs[i - 1]["spk"] != spk]
@@ -277,6 +403,8 @@ def cmd_score(data: Path, a) -> None:
     for name in a.meetings:
         m = Meeting(data, name)
         ref = core.load_ref(m.dir / "ref.csv")
+        if any((data / "enroll").glob(f"*/from-{name}.wav")):
+            print(f"note: voiceprints include clips from {name}; its +voice rows are optimistic")
         for f in sorted((m.dir / "out").glob("*.json"), key=lambda p: (len(p.stem), p.stem)):
             doc = read_json(f)
             r = core.score(ref, doc["segments"], doc["speakers"], terms)
@@ -343,6 +471,14 @@ def main() -> None:
     # Starting points only: set both on development meetings, not on the test meetings.
     s.add_argument("--threshold", type=float, default=0.5)
     s.add_argument("--margin", type=float, default=0.1)
+    s = add("speakers", cmd_speakers, inp="hot")
+    s.add_argument("--force", action="store_true")
+    s = add("name", cmd_name, inp="hot")
+    s.add_argument("--save-voices", action="store_true", help="save clips to enroll/ for members who agreed")
+    add("enroll-meeting", cmd_enroll_meeting, inp="hot")
+    s = add("assign", cmd_assign, inp="hot")
+    s.add_argument("--threshold", type=float, default=0.4, help="below this a sentence is 待确认")
+    s.add_argument("--switch", type=float, default=0.15, help="cost of changing speaker between sentences")
     s = add("fuse", cmd_fuse, inp="hot+voice", llm=True)
     s.add_argument("--floor", type=float, default=0.2, help="reject a name whose voice score is below this")
     s = add("correct", cmd_correct, inp="hot+voice", llm=True)
