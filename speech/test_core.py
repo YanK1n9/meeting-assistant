@@ -65,6 +65,24 @@ class Speakers(unittest.TestCase):
         core.assign_sentences(s, emb, {"甲": a, "乙": b}, 0.6, 0.15, {i: {"甲": 0.2} for i in range(5)})
         self.assertEqual([x["spk"] for x in s], ["甲", "甲", "乙", "甲", "甲", core.NOISE, core.NOISE])
 
+    def test_second_voice_and_core_rows(self):
+        a, b, far = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.6, 0.8]
+        s = [{"id": i, "start": i * 3.0, "end": i * 3.0 + 3, "spk": "0", "text": ""} for i in range(4)]
+        core.assign_sentences(s, {0: a, 1: far, 2: far, 3: b}, {"甲": a, "甲#2": far, "乙": b}, 0.6, 0.15)
+        self.assertEqual([x["spk"] for x in s], ["甲", "甲", "甲", "乙"])
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "s.csv"
+            p.write_text("name,start,end,core\n甲,0,10,\n甲,20,30,1\n乙,40,50,\n", encoding="utf-8")
+            self.assertEqual(core.load_schedule(p, ["甲", "乙"], shared=False), {"甲": [(20, 30)], "乙": [(40, 50)]})
+            self.assertEqual(core.load_schedule(p, ["甲", "乙"])["甲"], [(0, 10), (20, 30)])
+
+    def test_two_voices(self):
+        near, away = [1.0, 0.1, 0.0], [-0.2, 0.0, 1.0]
+        v = [near, away, [0.9, 0.3, 0.1], near, [-0.3, 0.3, 0.9]]
+        one, two = core.two_voices(v, [5.0, 3, 4, 5, 3])
+        self.assertEqual((sorted(one), sorted(two)), ([0, 2, 3], [1, 4]))
+        self.assertEqual(one[-1], 2)
+
     def test_shared_rows(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "s.csv"

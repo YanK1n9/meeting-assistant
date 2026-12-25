@@ -150,12 +150,19 @@ def parse_clock(s: str) -> float:
     return t
 
 
+def person(voice: str) -> str:
+    """'甲#2' is a second voice of 甲, e.g. away from the microphone; both are the same person."""
+    return voice.split("#")[0]
+
+
 def load_schedule(path: Path, attendees: list[str], shared: bool = True) -> dict[str, list[tuple[float, float]]]:
     """CSV name,start,end: who speaks in a stretch. A name may have several rows; "甲&乙" means both speak there.
 
-    With shared=False rows with several names are left out: a voiceprint must come from one person.
+    With shared=False (for voiceprints) rows with several names are left out, and for a person with rows marked in
+    the optional `core` column only those are used.
     """
     out: dict[str, list[tuple[float, float]]] = {}
+    core: dict[str, list[tuple[float, float]]] = {}
     with path.open(encoding="utf-8-sig", newline="") as f:
         for i, r in enumerate(csv.DictReader(f), 2):
             names = [n.strip() for n in re.split(r"[&＆、/+，,]", r.get("name") or "") if n.strip()]
@@ -171,7 +178,9 @@ def load_schedule(path: Path, attendees: list[str], shared: bool = True) -> dict
             if shared or len(names) == 1:
                 for name in names:
                     out.setdefault(name, []).append((lo, hi))
-    return out
+                    if (r.get("core") or "").strip():
+                        core.setdefault(name, []).append((lo, hi))
+    return out if shared else {**out, **core}
 
 
 def label_rows(segments: list[dict], long: float = 20, longest: float = 120, share: float = 0.15) -> list[dict]:
@@ -228,6 +237,27 @@ def main_voice(vectors: list[list[float]], weights: list[float], keep: float = 0
             return []
         centre = weighted_mean([vectors[i] for i in idx], [weights[i] for i in idx])
     return idx
+
+
+def two_voices(vectors: list[list[float]], weights: list[float], rounds: int = 20) -> tuple[list[int], list[int]]:
+    """Split one person's sentences into two voices (larger first), each ordered from most to least typical.
+
+    Pass vectors with the recording's average voice removed; otherwise the room makes both voices look alike.
+    """
+    a = max(vectors, key=lambda v: sum(w * cosine(v, u) for u, w in zip(vectors, weights)))
+    b = min(vectors, key=lambda v: cosine(v, a))
+    parts: list[list[int]] = [[], []]
+    for _ in range(rounds):
+        new: list[list[int]] = [[], []]
+        for i, v in enumerate(vectors):
+            new[cosine(v, b) > cosine(v, a)].append(i)
+        if new == parts or not all(new):
+            break
+        parts = new
+        a, b = (weighted_mean([vectors[i] for i in p], [weights[i] for i in p]) for p in parts)
+    out = [sorted(p, key=lambda i: -cosine(vectors[i], c)) for p, c in zip(parts, (a, b))]
+    out.sort(key=lambda p: -sum(weights[i] for i in p))
+    return out[0], out[1]
 
 
 def report_blocks(starts: list[float], vectors: list[list[float]], weights: list[float], count: int,
@@ -295,13 +325,13 @@ def assign_sentences(segments: list[dict], embeddings: dict[int, list[float]], v
             came.append(j if stay else best)
             emit = 0.0 if emb is None else threshold if name == NOISE else cosine(emb, voiceprints[name])
             if emb is not None and expected:
-                emit += expected.get(s["id"], {}).get(name, 0.0)
+                emit += expected.get(s["id"], {}).get(person(name), 0.0)
             nxt.append((total[j] if stay else total[best] - switch) + w * emit)
         total = nxt
         back.append(came)
     j = max(range(len(states)), key=lambda j: total[j])
     for s, came in zip(reversed(segments), reversed(back)):
-        s["spk"] = states[j]
+        s["spk"] = person(states[j])
         j = came[j]
 
 
