@@ -102,7 +102,8 @@ def cmd_enroll(data: Path, a) -> None:
         if members.get(d.name, {}).get("voiceprint_consent") is not True:
             print(f"skip {d.name}: no voiceprint_consent in members.json")
             continue
-        clips = [load_audio(p) for p in sorted(d.iterdir()) if p.suffix.lower() in AUDIO]
+        clips = [load_audio(p) for p in sorted(d.iterdir()) if p.suffix.lower() in AUDIO
+                 and p.stem not in {f"from-{x}" for x in a.exclude}]
         if not clips:
             continue
         secs = [len(c) / SR for c in clips]
@@ -256,18 +257,47 @@ def cmd_blocks(data: Path, a) -> None:
     print(f"{len(blocks)} stretches → {out}\nreport order: {'、'.join(order)}\nfill in name; leave blank what is not a report")
 
 
-def voice_shares(data: Path, m: Meeting, segs: list[dict], window: int, floor: float) -> dict[int, dict[str, float]]:
+def room_offsets(data: Path, m: Meeting, sv, skip_own: bool) -> dict:
+    """What sets each member's voice apart from the average voice of the recording their clip came from.
+
+    The average is mostly room and microphone. Taking it out lets a clip from one meeting be used in another.
+    """
+    import numpy as np
+    members, out = read_json(data / "members.json"), {}
+    for n in m.attendees:
+        if members.get(n, {}).get("voiceprint_consent") is not True:
+            continue
+        parts = []
+        for clip in sorted((data / "enroll" / n).glob("from-*.wav")):
+            source = clip.stem[len("from-"):]
+            room = data / "rooms" / f"{source}.json"
+            if room.exists() and not (skip_own and source == m.dir.name):
+                # Sentence-sized pieces: a one-minute clip and a short sentence of one person differ systematically.
+                x, step = load_audio(clip), 4 * SR
+                pieces = [x[i:i + step] for i in range(0, max(1, len(x) - step // 2), step)]
+                parts.append(unit_mean(embed(sv, pieces)) - np.array(read_json(room)["mean"]))
+        if parts:
+            out[n] = np.mean(parts, 0)
+    return out
+
+
+def unit_mean(vectors):
+    import numpy as np
+    e = np.array(vectors)
+    return (e / np.linalg.norm(e, axis=1, keepdims=True)).mean(0)
+
+
+def voice_shares(data: Path, m: Meeting, segs: list[dict], window: int, floor: float, skip_own: bool) -> dict[int, dict[str, float]]:
     """Per piece of the meeting, the share of speech that sounds most like each member with a voiceprint."""
     import numpy as np
-    prints = {n: v for n, v in read_json(data / "voiceprints.json", {}).items() if n in m.attendees}
+    sv = auto_model("cam++")
+    prints = room_offsets(data, m, sv, skip_own)
     use = [s for s in segs if s["end"] - s["start"] >= 1]
     if len(prints) < 3 or not use:
         return {}
     audio, unit = load_audio(m.audio()), lambda v: v / np.linalg.norm(v, axis=-1, keepdims=True)
-    e = unit(np.array(embed(auto_model("cam++"), [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in use])))
-    p = unit(np.array(list(prints.values())))
-    # Remove each side's average first: it is mostly room and microphone, which differ between recordings.
-    c = unit(e - e.mean(0)) @ unit(p - p.mean(0)).T
+    e = unit(np.array(embed(sv, [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in use])))
+    c = unit(e - e.mean(0)) @ unit(np.array(list(prints.values()))).T
     names, total, out = list(prints), {}, {}
     for s, row in zip(use, c):
         k, secs = int(s["start"] // window), s["end"] - s["start"]
@@ -317,7 +347,7 @@ def cmd_agenda(data: Path, a) -> None:
     counts = {"content": sum(bool(v) for v in votes)}
     # The host talks during everyone's report, so the host's voice says nothing about whose turn it is.
     host = m.meta.get("host", items[0][0])
-    share = {} if a.no_voice else voice_shares(data, m, segs, a.window, a.voice_floor)
+    share = {} if a.no_voice else voice_shares(data, m, segs, a.window, a.voice_floor, a.ignore_schedule)
     plan = {} if a.ignore_schedule or not (m.dir / "schedule.csv").exists() else \
         core.load_schedule(m.dir / "schedule.csv", m.attendees)
     counts["voice"], counts["confirmed"] = sum(any(n != host for n in v) for v in share.values()), 0
@@ -383,37 +413,59 @@ def cmd_enroll_meeting(data: Path, a) -> None:
         sf.write(d / f"from-{a.meeting}.wav", np.concatenate(use), SR)
         note = "" if len(idx) >= 0.6 * len(own) else "  check the times: several voices in this stretch"
         print(f"{name}: {total:.0f} s, {len(idx)}/{len(own)} sentences share one voice{note}")
+    use = [s for s in segs if s["end"] - s["start"] >= 1]
+    mean = unit_mean(embed(sv, [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in use]))
+    write_json(data / "rooms" / f"{a.meeting}.json", {"mean": mean.tolist()})
     print("run enroll to rebuild the voiceprints")
 
 
 def cmd_assign(data: Path, a) -> None:
     """Name each sentence from its own voice, ignoring the automatic clusters. Best for many known speakers."""
+    import numpy as np
     m = Meeting(data, a.meeting)
     doc, prints = read_json(m.variant(a.input)), read_json(data / "voiceprints.json", {})
     prints = {n: v for n, v in prints.items() if n in m.attendees}
     sv, members = auto_model("cam++"), read_json(data / "members.json")
-    # Clips from this very recording beat averages over other rooms and microphones.
+    segs, audio = doc["segments"], load_audio(m.audio())
+    long = [s for s in segs if s["end"] - s["start"] >= 0.6]
+    vectors = embed(sv, [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in long])
+    here = unit_mean([v for s, v in zip(long, vectors) if s["end"] - s["start"] >= 1])
+    offsets = room_offsets(data, m, sv, a.blind)
+    for n, offset in offsets.items():
+        prints[n] = (offset + here).tolist()
+    # Clips from this very recording are better still.
     confirmed = set()
     for n in m.attendees:
         own = data / "enroll" / n / f"from-{a.meeting}.wav"
-        if own.exists() and members.get(n, {}).get("voiceprint_consent") is True:
+        if not a.blind and own.exists() and members.get(n, {}).get("voiceprint_consent") is True:
             prints[n] = embed(sv, [load_audio(own)])[0]
             confirmed.add(n)
     if not prints:
         raise SystemExit("no attendee has a voiceprint; run enroll first")
     for n in set(m.attendees) - prints.keys():
         print(f"no voiceprint for attendee {n}")
-    segs, audio = doc["segments"], load_audio(m.audio())
-    long = [s for s in segs if s["end"] - s["start"] >= 0.6]
-    vectors = embed(sv, [audio[int(s["start"] * SR):int(s["end"] * SR)] for s in long])
     # Stretches a person named are better evidence than a voiceprint, e.g. after the microphone was moved.
     expected, plan = {}, m.dir / "schedule.csv"
-    if plan.exists():
+    if plan.exists() and not a.blind:
         for n, spans in core.load_schedule(plan, m.attendees).items():
             for s in segs:
                 if any(lo <= (s["start"] + s["end"]) / 2 < hi for lo, hi in spans):
                     expected.setdefault(s["id"], {})[n] = a.bonus
-    guessed = set()
+    guessed, known, host = set(), set(confirmed), m.meta.get("host")
+    if host in offsets and host not in confirmed:
+        # The host comments on every report, so find that voice across the whole meeting before looking for reporters.
+        names = list(offsets)
+        dirs = np.array([offsets[n] / np.linalg.norm(offsets[n]) for n in names])
+        e = np.array(vectors)
+        x = e / np.linalg.norm(e, axis=1, keepdims=True) - here
+        c = x / np.linalg.norm(x, axis=1, keepdims=True) @ dirs.T
+        own = [i for i, s in enumerate(long) if s["end"] - s["start"] >= 1.5 and c[i].max() >= 0.4 and names[c[i].argmax()] == host]
+        idx = core.main_voice([vectors[i] for i in own], [long[i]["end"] - long[i]["start"] for i in own], 0.65) if own else []
+        secs = sum(long[own[i]]["end"] - long[own[i]]["start"] for i in idx)
+        print(f"host: {secs:.0f} s found across the meeting")
+        if secs >= 20:
+            prints[host] = core.weighted_mean([vectors[own[i]] for i in idx], [long[own[i]]["end"] - long[own[i]]["start"] for i in idx])
+            known.add(host)
     sections = m.dir / "out" / "agenda.csv"
     if a.agenda and sections.exists():
         by_id = dict(zip((s["id"] for s in long), vectors))
@@ -424,9 +476,11 @@ def cmd_assign(data: Path, a) -> None:
                 e[n] = max(e.get(n, 0.0), a.bonus / 2)
             if n in confirmed or members.get(n, {}).get("voiceprint_consent") is not True:
                 continue
+            if n == host and n in prints:  # others talk a lot in the host's own section
+                continue
             # Unconfirmed reporter: the main voice of their agenda section that is not somebody already known.
             own = [s for s in inside if s["id"] in by_id and s["end"] - s["start"] >= 1.5
-                   and all(core.cosine(by_id[s["id"]], prints[k]) < a.threshold for k in confirmed)]
+                   and all(core.cosine(by_id[s["id"]], prints[k]) < a.threshold for k in known)]
             idx = core.main_voice([by_id[s["id"]] for s in own], [s["end"] - s["start"] for s in own], 0.65) if own else []
             secs = sum(own[i]["end"] - own[i]["start"] for i in idx)
             print(f"{n}: {secs:.0f} s of one unknown voice in their agenda section" + ("" if secs >= 20 else ", too little to use"))
@@ -441,7 +495,7 @@ def cmd_assign(data: Path, a) -> None:
     doc["speakers"] = {k: {"name": None if k == core.NOISE else k, "by": None if k == core.NOISE else "content" if k in guessed else "voice",
                            "scores": {}} for k in used}
     show(doc)
-    write_json(m.variant(a.input + "+sentence"), doc)
+    write_json(m.variant(a.input + ("+blind" if a.blind else "+sentence")), doc)
 
 
 def cmd_fuse(data: Path, a) -> None:
@@ -644,7 +698,8 @@ def main() -> None:
             s.add_argument("--allow-remote-llm", action="store_true")
         return s
 
-    add("enroll", cmd_enroll, meeting=False)
+    s = add("enroll", cmd_enroll, meeting=False)
+    s.add_argument("--exclude", action="append", default=[], metavar="MEETING", help="leave out clips cut from this meeting, to test on it")
     s = add("transcribe", cmd_transcribe)
     s.add_argument("--no-hotwords", dest="hotwords", action="store_false")
     s.add_argument("--speakers", type=int, help="number of speakers, if known")
@@ -663,13 +718,14 @@ def main() -> None:
     s.add_argument("--window", type=int, default=60, help="seconds per piece shown to the LLM")
     s.add_argument("--voice-floor", type=float, default=0.3, help="ignore voice matches below this")
     s.add_argument("--no-voice", action="store_true", help="content and order only")
-    s.add_argument("--ignore-schedule", action="store_true", help="leave out confirmed rows, to measure against them")
+    s.add_argument("--ignore-schedule", action="store_true", help="leave out confirmed rows and clips from this meeting, to measure against them")
     s = add("enroll-meeting", cmd_enroll_meeting, inp="hot")
     s.add_argument("--keep", type=float, default=0.65, help="drop sentences less similar than this to the main voice")
     s = add("assign", cmd_assign, inp="hot")
     s.add_argument("--threshold", type=float, default=0.6, help="below this a sentence is 待确认; one far-field mic makes different people score 0.4-0.7")
     s.add_argument("--switch", type=float, default=0.15, help="cost of changing speaker between sentences")
     s.add_argument("--bonus", type=float, default=0.2, help="added for people named in schedule.csv at that time; half of it for the agenda")
+    s.add_argument("--blind", action="store_true", help="ignore schedule.csv and clips from this meeting, to measure against them")
     s.add_argument("--no-agenda", dest="agenda", action="store_false", help="ignore out/agenda.csv")
     s = add("fuse", cmd_fuse, inp="hot+voice", llm=True)
     s.add_argument("--floor", type=float, default=0.2, help="reject a name whose voice score is below this")
