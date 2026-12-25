@@ -55,6 +55,9 @@ python run.py transcribe m1
 python run.py blocks m1              # proposes schedule.csv: single-speaker stretches with times, a voice hint and the opening words
 # fill in the names from the known report order ("report_order" in meta.json); leave non-reports blank
 # or write meetings/m1/schedule.csv: name,start,end  (e.g. 张三,0:05:10,0:09:40; several rows per name allowed)
+# optional, when people talk about their own projects: agenda.csv with name,topic in speaking order,
+# and "host" in meta.json for the person who comments on everyone's report
+python run.py agenda m1              # content + voice + order → whose report it is, minute by minute (needs the LLM)
 python run.py enroll-meeting m1      # clips from each stretch; other people's interjections are dropped
 python run.py enroll
 python run.py assign m1              # names every sentence by voice → out/hot+sentence.json
@@ -80,6 +83,8 @@ Voiceprints cut from a meeting make its own scores optimistic. Measure on a **di
 - Default thresholds are starting points. Set them on development meetings, never on the test meetings; the same applies to the term list and enrollment clips.
 - Voiceprints carry over badly between recordings made with different microphones or seating: in one test nearly every sentence stayed 待确认. Use `blocks` and `enroll-meeting` on each new recording; `assign` prefers clips from the same recording. It also favours the person named in `schedule.csv` at that time, so accuracy measured on those same stretches says nothing about voice matching. `blocks` was developed on one meeting, so check its stretches by ear.
 - With one far-field microphone, different people score 0.4–0.7 against each other, so `assign` defaults to 0.6: at 0.4, people without a voiceprint are nearly always given someone else's name.
+- `agenda` decides whose turn it is; the voice still decides who says each sentence. People named only through it are marked 推测 and get no saved voiceprint. On the one meeting it was developed on, the section matched hand labels for 49% of the time with content and order, 60% with voice and order, and 89% with all three. Not yet tested on another meeting.
+- `sheet` writes the result as rows to correct; `甲&乙` marks a stretch with several speakers. Save it as schedule.csv and run again.
 - Diarization assigns one speaker at a time, so overlapping speech is always partly missed.
 - References corrected from a draft lean towards that draft. Correct against the audio, and keep the excerpt the same for every system compared.
 

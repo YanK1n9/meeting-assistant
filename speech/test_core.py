@@ -62,8 +62,25 @@ class Speakers(unittest.TestCase):
         a, b, weak = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.5, 0.0, 0.866]  # weak: 甲 after the microphone moved
         s = [{"id": i, "start": i * 3.0, "end": i * 3.0 + 3, "spk": "0", "text": ""} for i in range(7)]
         emb = {0: weak, 1: weak, 2: b, 3: weak, 4: weak, 5: weak, 6: weak}
-        core.assign_sentences(s, emb, {"甲": a, "乙": b}, 0.6, 0.15, {i: "甲" for i in range(5)}, 0.2)
+        core.assign_sentences(s, emb, {"甲": a, "乙": b}, 0.6, 0.15, {i: {"甲": 0.2} for i in range(5)})
         self.assertEqual([x["spk"] for x in s], ["甲", "甲", "乙", "甲", "甲", core.NOISE, core.NOISE])
+
+    def test_shared_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "s.csv"
+            p.write_text("name,start,end\n甲&乙,0:00:10,0:00:20\n甲,0:01:00,0:02:00\n", encoding="utf-8")
+            self.assertEqual(core.load_schedule(p, ["甲", "乙"]), {"甲": [(10, 20), (60, 120)], "乙": [(10, 20)]})
+            self.assertEqual(core.load_schedule(p, ["甲", "乙"], shared=False), {"甲": [(60, 120)]})
+
+    def test_label_rows(self):
+        seg = lambda spk, lo, hi: {"spk": spk, "start": lo, "end": hi, "text": spk}
+        rows = core.label_rows([seg("甲", 0, 15), seg("甲", 15, 30), seg("乙", 30, 36), seg("甲", 36, 40), seg("丙", 40, 41), seg("乙", 41, 70)])
+        self.assertEqual([(r["start"], r["end"], r["speakers"]) for r in rows], [(0, 30, ["甲"]), (30, 41, ["乙", "甲"]), (41, 70, ["乙"])])
+
+    def test_follow_agenda(self):
+        # A stray vote for a later or earlier item does not pull the whole meeting there; item 2 is skipped.
+        votes = [{0: 1}, {}, {3: 0.4}, {0: 1}, {1: 1}, {0: 0.4}, {1: 1}, {3: 1}, {}, {3: 1}]
+        self.assertEqual(core.follow_agenda(votes, 4), [0, 0, 0, 0, 1, 1, 1, 3, 3, 3])
 
     def test_report_blocks(self):
         # Three reports by different voices, the middle one short, with mixed chatter between them.

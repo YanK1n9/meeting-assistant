@@ -150,22 +150,71 @@ def parse_clock(s: str) -> float:
     return t
 
 
-def load_schedule(path: Path, attendees: list[str]) -> dict[str, list[tuple[float, float]]]:
-    """CSV name,start,end: stretches where mostly that person speaks. A name may have several rows."""
+def load_schedule(path: Path, attendees: list[str], shared: bool = True) -> dict[str, list[tuple[float, float]]]:
+    """CSV name,start,end: who speaks in a stretch. A name may have several rows; "甲&乙" means both speak there.
+
+    With shared=False rows with several names are left out: a voiceprint must come from one person.
+    """
     out: dict[str, list[tuple[float, float]]] = {}
     with path.open(encoding="utf-8-sig", newline="") as f:
         for i, r in enumerate(csv.DictReader(f), 2):
-            name = (r.get("name") or "").strip()
-            if not name:
+            names = [n.strip() for n in re.split(r"[&＆、/+，,]", r.get("name") or "") if n.strip()]
+            if not names:
                 continue
             try:
                 lo, hi = parse_clock(r["start"]), parse_clock(r["end"])
             except (KeyError, ValueError, AttributeError):
                 raise SystemExit(f"{path.name} line {i}: times look like 1:02:03 or 62:03")
-            if name not in attendees or hi <= lo:
-                raise SystemExit(f"{path.name} line {i}: " + ("end is not after start" if hi <= lo else f"{name} is not in the attendee list"))
-            out.setdefault(name, []).append((lo, hi))
+            unknown = [n for n in names if n not in attendees]
+            if unknown or hi <= lo:
+                raise SystemExit(f"{path.name} line {i}: " + ("end is not after start" if hi <= lo else f"{unknown[0]} is not in the attendee list"))
+            if shared or len(names) == 1:
+                for name in names:
+                    out.setdefault(name, []).append((lo, hi))
     return out
+
+
+def label_rows(segments: list[dict], long: float = 20, longest: float = 120, share: float = 0.15) -> list[dict]:
+    """Rows for a person to check: one per long turn, and quick back-and-forth folded into one row with several speakers."""
+    turns: list[dict] = []
+    for s in segments:
+        if turns and turns[-1]["spk"] == s["spk"]:
+            turns[-1]["end"] = s["end"]
+            turns[-1]["text"] += s["text"]
+        else:
+            turns.append({"spk": s["spk"], "start": s["start"], "end": s["end"], "text": s["text"]})
+    rows: list[dict] = []
+    for t in turns:
+        single = t["end"] - t["start"] >= long
+        if not rows or single or rows[-1]["single"] or t["end"] - rows[-1]["start"] > longest:
+            rows.append({"start": t["start"], "end": t["end"], "text": "", "time": {}, "single": single})
+        r = rows[-1]
+        r["end"], r["text"] = t["end"], r["text"] + t["text"]
+        r["time"][t["spk"]] = r["time"].get(t["spk"], 0.0) + t["end"] - t["start"]
+    for r in rows:
+        total = sum(r["time"].values()) or 1
+        r["speakers"] = [k for k, v in sorted(r.pop("time").items(), key=lambda x: -x[1]) if v / total >= share]
+        del r["single"]
+    return rows
+
+
+def follow_agenda(votes: list[dict[int, float]], items: int) -> list[int]:
+    """Agenda item per chunk of the meeting, never moving backwards, that collects the most votes. Items may be skipped."""
+    best, back = [0.0] * items, []
+    for v in votes:
+        came, top = [], 0
+        for j in range(items):
+            if best[j] > best[top]:
+                top = j
+            came.append(top)
+        best = [best[came[j]] + v.get(j, 0.0) for j in range(items)]
+        back.append(came)
+    j = max(range(items), key=lambda k: best[k]) if items else 0
+    out = []
+    for came in reversed(back):
+        out.append(j)
+        j = came[j]
+    return out[::-1]
 
 
 def main_voice(vectors: list[list[float]], weights: list[float], keep: float = 0.5) -> list[int]:
@@ -225,12 +274,12 @@ def report_blocks(starts: list[float], vectors: list[list[float]], weights: list
 
 
 def assign_sentences(segments: list[dict], embeddings: dict[int, list[float]], voiceprints: dict[str, list[float]],
-                     threshold: float, switch: float, expected: dict[int, str] | None = None, bonus: float = 0.0) -> None:
+                     threshold: float, switch: float, expected: dict[int, dict[str, float]] | None = None) -> None:
     """Name every sentence from its own voice, smoothed over time (Viterbi). Sets spk to a name or NOISE.
 
     A sentence scores its similarity to each voiceprint; "nobody I know" scores `threshold`. Changing speaker
     costs `switch`, and short sentences weigh less, so a one-second "嗯" follows its surroundings.
-    `expected` names who a person said was speaking; that name gets `bonus`, so a clear interjection still wins.
+    `expected` adds a bonus for people likely to be speaking then, small enough that a clear other voice still wins.
     """
     states = [*voiceprints, NOISE]
     if not segments:
@@ -245,8 +294,8 @@ def assign_sentences(segments: list[dict], embeddings: dict[int, list[float]], v
             stay = total[j] >= total[best] - switch
             came.append(j if stay else best)
             emit = 0.0 if emb is None else threshold if name == NOISE else cosine(emb, voiceprints[name])
-            if emb is not None and expected and expected.get(s["id"]) == name:
-                emit += bonus
+            if emb is not None and expected:
+                emit += expected.get(s["id"], {}).get(name, 0.0)
             nxt.append((total[j] if stay else total[best] - switch) + w * emit)
         total = nxt
         back.append(came)
