@@ -1,27 +1,25 @@
 # Meeting Assistant · 视频会议助手
 
-A Next.js web app for managing meetings end to end: scheduling, pre-meeting briefs, recording, minutes, and action items, backed by Supabase.
+A Next.js web app for managing meetings end to end: scheduling, recording, minutes, and action items.
 
-一个基于 Next.js + Supabase 的会议管理应用，覆盖会前准备、会中记录、会后纪要与待办分发。
+一个基于 Next.js 的会议管理应用，覆盖会前准备、会中记录、会后纪要与待办分发。
 
 ## Status
 
 | Feature | Status |
 |---|---|
-| Meeting CRUD, meeting types, filters | Implemented (Supabase PostgreSQL) |
-| Login page (Google OAuth) | **UI only** — OAuth call not wired yet |
-| Row-level security policies | Implemented (`supabase/migrations`) |
+| Meeting CRUD, meeting types, filters | Implemented (per-user server storage, SQLite) |
+| Login | Implemented — SMS code for mainland China numbers (Alibaba Cloud Dypnsapi); every page and API route requires a session |
 | Browser audio recording | Implemented (MediaRecorder) |
 | Agenda, materials, action-item panels | Implemented (UI + storage) |
 | Keyword search with type / attendee / tag / date filters | Implemented (client-side) |
 | Speech-to-text (recording or uploaded file) | Implemented — server route `/api/transcribe`, Alibaba Cloud Model Studio `qwen3-asr-flash` |
 | AI minutes and action-item extraction | Implemented — server route `/api/minutes`, DeepSeek `deepseek-flash` in JSON mode |
-| AI pre-meeting brief | **UI prototype** — returns sample text |
-| Deployment | Vercel, or Alibaba Cloud Function Compute (`s.yaml` reads `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` from the shell environment; see `DEPLOY_ALIYUN.md`) |
+| Deployment | A Node.js server with a persistent disk (SQLite file in `DATA_DIR`), e.g. behind nginx. On Vercel the file system is not persistent, so accounts and meetings cannot be kept there. `s.yaml` and `DEPLOY_ALIYUN.md` describe the earlier Supabase version |
 
 ## Stack
 
-Next.js (App Router) · React · TypeScript · Tailwind CSS · shadcn/ui · Supabase (PostgreSQL, RLS)
+Next.js (App Router) · React · TypeScript · Tailwind CSS · shadcn/ui · SQLite (`node:sqlite`)
 
 ## AI pipeline
 
@@ -41,7 +39,7 @@ transcript ─────────────────────POST�
 - **Keys stay on the server.** Provider keys are read only in `src/lib/ai/providers.ts` (marked `server-only`).
 - **Output validation.** The model's JSON is parsed and normalized by `parseMinutes()`; unknown fields are dropped, missing people or dates become `未指定` instead of guesses, and invalid output triggers one retry.
 - **Prompt injection.** The transcript is passed inside `<transcript>` tags (tag-like text in it is escaped) and the system prompt tells the model to treat it as data. Because that alone was not enough (see below), `src/lib/ai/guard.ts` also removes sentences that address the AI (a keyword list plus a separate detector call) and checks the output; the UI shows what was removed and any warnings.
-- **Limits.** The routes have no authentication yet (login is UI only), so protect a public deployment (e.g. Vercel deployment protection) to avoid spending API credit.
+- **Access.** The AI routes require a login session, so anonymous visitors cannot spend API credit.
 
 ## Prompt-injection evaluation
 
@@ -124,40 +122,31 @@ deepseek-flash stayed at 0–1% in every condition. Full tables: [`guard_summary
 
 ```bash
 npm install
-cp .env.local.example .env.local   # Supabase URL/anon key, DEEPSEEK_API_KEY, DASHSCOPE_API_KEY
+cp .env.local.example .env.local   # DEEPSEEK_API_KEY, DASHSCOPE_API_KEY; SMS settings are listed in src/lib/server/sms.ts
 npm run dev                        # http://localhost:3000
 npm test                           # unit tests (vitest)
 node eval/prompt-injection/run.mts # prompt-injection eval (calls both APIs, ~640 requests)
 node eval/prompt-injection/run_guard.mts # guard eval (~1,350 requests)
 ```
 
-Without Supabase credentials the app stores meetings in the browser (localStorage).
-
-### Database
-
-Run in your Supabase project, in order:
-
-1. `supabase/migrations/20240101000001_initial_schema.sql`
-2. `supabase/migrations/20240101000002_rls_policies.sql`
-3. optional: `supabase/seed.sql`
+In development the SMS code is printed to the server log (`SMS_MODE=log`). Data is stored in `data/app.db`; set `DATA_DIR` to move it. Needs a Node.js version that includes `node:sqlite` (22.5+).
 
 ## Project structure
 
 ```
 src/app/          pages: meetings, meeting detail, notes, search, settings, login
 src/components/   pre-meeting, post-meeting, agenda, action items, minutes, settings panels
-src/hooks/        useMeetings (Supabase or local fallback)
-src/app/api/      transcribe and minutes route handlers
+src/hooks/        useMeetings
+src/app/api/      auth, store, transcribe and minutes route handlers
 src/lib/ai/       WAV encoding, prompt + output validation, injection guard, provider clients, tests
 eval/             prompt-injection evaluations (scripts, attacks, raw results)
-src/lib/          Supabase client, types, search, storage helpers
-supabase/         schema, RLS policies, seed data
+src/lib/server/   SQLite storage, sessions, SMS codes
+src/lib/          types, search, storage helpers
+supabase/         schema of the earlier Supabase version (no longer used)
 ```
 
 ## Roadmap
 
-- Wire up Supabase Auth with Google OAuth
-- Authentication on the AI routes; persist minutes to the `minutes` table instead of localStorage
 - LLM pre-meeting brief
 - Retrieval over past minutes for the knowledge-base search
 
