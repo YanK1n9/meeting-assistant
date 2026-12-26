@@ -104,3 +104,14 @@ Scale check on synthetic audio (88 min, 18 pseudo-voices made by pitch-shifting 
 | per-sentence voice match (`assign`) | 85.2% | 1.2% |
 
 Share of reference time; 12.2% is counted as missed for both, because the reference spans include pauses. Processing took 5.5 min on one shared GPU, about 2.6 GB of memory.
+
+## Minutes
+
+`minutes.py` turns a named transcript into minutes, and measures them against minutes a person approved (plain text in `minutes/<meeting>.txt`).
+
+- `write` first takes notes, each with a quote that must be in the transcript, looks a second time for missed points, and then writes one section per member, the arrangements, the shared topics and the action items. Numbers without a source are counted.
+- `background --earlier M` summarises what each member worked on in earlier approved minutes. It only helps to recognise people and terms.
+- `docx` writes a Word file to review. Anything in 【】 is highlighted; `--times` shows where each section starts in the recording.
+- `facts`, `verify` and `compare` split approved minutes into single facts, look for each in the transcript, and count how many our minutes cover.
+
+On one development meeting, the share of facts found in the recording that our minutes covered rose from 55% (first version) to 78% (glossary, background and second look). Speakers were labelled by a person, and the same local model wrote and judged, so treat this as a way to compare versions, not as accuracy.
