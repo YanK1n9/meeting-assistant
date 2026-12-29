@@ -75,4 +75,17 @@ Every step skips work already on disk; `--force` redoes it, `--meetings a,b` lim
 
 ## Results
 
-_Not run yet._
+Evaluated on **3 real research-group meetings** (414 human-reviewed atomic points; anonymized as M1–M3) using `qwen4-max` as the primary judge and raw cloud ASR (`qwen`) transcripts.
+
+| variant (model · strategy · prompt · ASR) | meetings | recall | strict recall | hallucination | contradicted | extra | action recall / precision | assignee / deadline correct | JSON first try |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `deepseek-flash · whole · v1 · qwen` | 3 | 47.6% | 35.7% [31, 40] | 2.2% [1, 4] | 1.7% | 110 | 71.4% / 95.3% | 48.0% / 64.3% | 100.0% |
+| `deepseek-flash · whole · v2 · qwen` | 3 | **75.1%** | **67.9%** [63, 72] | 2.8% [2, 4] | 2.0% | 229 | **77.1%** / 94.2% | 51.9% / 53.8% | 66.7% |
+| `qwen4-35b-a3b · whole · v1 · qwen` | 3 | 75.0% | 66.9% [62, 71] | 3.7% [3, 5] | 3.1% | 286 | 68.6% / 95.0% | 35.4% / 50.0% | 66.7% |
+
+- **Per-meeting recall (`deepseek-flash` v1 → v2)**: M1 `61.1% → 82.2%`, M2 `56.1% → 79.2%`, M3 `33.4% → 68.0%` (+27.5 pp pooled).
+- **Judge vs. human blind audit (20% stratified sample, 255 items on M3)**:
+  - `coverage` (`n = 106`): **88%** raw agreement, **Cohen's κ = 0.81**.
+  - `grounding` (`n = 149`): **98%** raw agreement (146/149; κ degenerates to 0.00 under single-class human labels due to extreme prevalence).
+- **Recognition attribution (`asr-check` on M3, 178 points)**: 68.5% present, 30.3% misrecognized, 1.1% absent; entity accuracy **84.7%**, with person names at only **27.4% (17/62)**. Among missed/partial points in `deepseek-flash · v2`, **61.4%** were lost by summarization and **35.7%** were caused by ASR entity misrecognition.
+- **Cross-meeting blind speaker verification (separate held-out meeting M1, 24 segments / 1,921.8 s, zero enrollment overlap)**: **82.7%** precision on decided segments (58.4% duration coverage), 48.3% overall duration accuracy, 10.1% wrong, and 41.6% deferred as uncertain.
