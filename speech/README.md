@@ -111,6 +111,7 @@ Share of reference time; 12.2% is counted as missed for both, because the refere
 
 - `write` first takes notes, each with a quote that must be in the transcript, looks a second time for missed points, and then writes one section per member, the arrangements, the shared topics and the action items. Numbers without a source are counted.
 - `background --earlier M` summarises what each member worked on in earlier approved minutes. It only helps to recognise people and terms.
+- `lookup.py` checks public names in the minutes (conferences, papers, companies) on the web and writes `out/lookup.csv` with a quote and link for each. It searches for the name plus fixed words only, refuses names holding an attendee, and never edits the minutes. Run it with `--dry-run` first to see what would be sent.
 - `docx` writes a Word file to review. Anything in 【】 is highlighted; `--times` shows where each section starts in the recording.
 - `facts`, `verify` and `compare` split approved minutes into single facts, look for each in the transcript, and count how many our minutes cover.
 
