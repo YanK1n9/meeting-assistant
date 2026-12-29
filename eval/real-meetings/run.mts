@@ -394,13 +394,18 @@ async function judge() {
     if (missing.length) throw new Error(`judge skipped claims ${missing.map((c) => c.id).join(',')}`)
     const cj: ClaimJudgement[] = claims.map((c) => ({ ...c, ...grounded.get(c.id)! }))
 
-    // coverage of human points
-    const cov = await chatJson(model, coverageMessages(pts, claims), log, (raw) => {
-      const res = JSON.parse(raw)?.results
-      if (!Array.isArray(res) || res.length < pts.length) throw new Error('incomplete coverage results')
-      return res
-    }, opts)
-    const byId = new Map(cov.value.map((x: any) => [String(x.id), x]))
+    // coverage of human points, in batches to avoid output truncation on long meetings
+    const COV_BATCH = 40
+    const byId = new Map<string, any>()
+    for (let i = 0; i < pts.length; i += COV_BATCH) {
+      const batch = pts.slice(i, i + COV_BATCH)
+      const cov = await chatJson(model, coverageMessages(batch, claims), log, (raw) => {
+        const res = JSON.parse(raw)?.results
+        if (!Array.isArray(res) || res.length < batch.length) throw new Error('incomplete coverage results')
+        return res
+      }, opts)
+      for (const x of cov.value) byId.set(String(x.id), x)
+    }
     const pj: PointJudgement[] = pts.map((p) => {
       const x: any = byId.get(p.id) ?? {}
       return { id: p.id, coverage: (['covered', 'partial', 'missing'].includes(x.coverage) ? x.coverage : 'missing') as Coverage, claimIds: Array.isArray(x.claimIds) ? x.claimIds.map(String) : [] }
